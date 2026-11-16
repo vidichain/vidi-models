@@ -1,0 +1,13 @@
+[package]
+name = "vidi-models"
+version = "0.1.0"
+edition = "2021"
+description = "Verifiable model-pack release artifacts: SHA256SUMS + manifest with an on-chain anchor digest"
+
+[[bin]]
+name = "vidi-models"
+path = "src/main.rs"
+
+[dependencies]
+sha2 = "0.10"
+serde_json = "1"

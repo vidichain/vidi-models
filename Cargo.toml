@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["crates/vidi-models"]
+
+[profile.release]
+opt-level = 3
+
+# vidi-models — verifiable model-pack release artifacts (application repo:
+# "distribute model weights verifiably"). Weight packs are never committed to
+# git; they ship as release artifacts whose SHA256SUMS digest is anchored
+# on-chain. Companion to the VIDI mining stack (vidi-mine consumes the packs).
