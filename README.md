@@ -42,3 +42,7 @@ Companion repos: [`vidi-mine/`](../vidi-mine/) consumes the packs
 is recorded on.
 
 Testnet tokens have no value.
+
+## License
+
+Apache-2.0 — see [`LICENSE`](LICENSE).
