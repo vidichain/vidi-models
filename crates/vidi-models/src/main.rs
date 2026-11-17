@@ -24,7 +24,7 @@
 // compliance with the License.
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{Read, BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 const SUMS_FILE: &str = "SHA256SUMS";
@@ -130,7 +130,10 @@ fn cmd_pack(dir: PathBuf) {
     let mut entries = Vec::new();
     for rel in &files {
         let full = dir.join(rel);
-        let bytes = full.metadata().unwrap_or_else(|e| die(&format!("{rel}: {e}"))).len();
+        let bytes = full
+            .metadata()
+            .unwrap_or_else(|e| die(&format!("{rel}: {e}")))
+            .len();
         let hash = sha256_file(&dir, rel).unwrap_or_else(|e| die(&format!("{rel}: {e}")));
         sums.push_str(&format!("{hash}  {rel}\n"));
         entries.push(serde_json::json!({
@@ -144,8 +147,10 @@ fn cmd_pack(dir: PathBuf) {
     });
     let mut f = File::create(dir.join(SUMS_FILE)).unwrap_or_else(|e| die(&format!("write: {e}")));
     f.write_all(sums.as_bytes()).unwrap();
-    let mut f = File::create(dir.join(MANIFEST_FILE)).unwrap_or_else(|e| die(&format!("write: {e}")));
-    f.write_all(serde_json::to_string_pretty(&manifest).unwrap().as_bytes()).unwrap();
+    let mut f =
+        File::create(dir.join(MANIFEST_FILE)).unwrap_or_else(|e| die(&format!("write: {e}")));
+    f.write_all(serde_json::to_string_pretty(&manifest).unwrap().as_bytes())
+        .unwrap();
     println!(
         "packed {} files; SHA256SUMS digest (on-chain anchor): {}",
         files.len(),
@@ -164,12 +169,15 @@ fn cmd_verify(dir: PathBuf) {
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
-            let (h, p) = l.split_once("  ").unwrap_or_else(|| die(&format!("bad SHA256SUMS line: {l}")));
+            let (h, p) = l
+                .split_once("  ")
+                .unwrap_or_else(|| die(&format!("bad SHA256SUMS line: {l}")));
             (p.trim().to_string(), h.to_string())
         })
         .collect();
     // set equality between listed paths and on-disk files
-    let listed_set: std::collections::BTreeSet<&str> = listed.iter().map(|(p, _)| p.as_str()).collect();
+    let listed_set: std::collections::BTreeSet<&str> =
+        listed.iter().map(|(p, _)| p.as_str()).collect();
     let disk_set: std::collections::BTreeSet<&str> = files.iter().map(String::as_str).collect();
     let mut bad = 0usize;
     for p in listed_set.difference(&disk_set) {
@@ -195,7 +203,10 @@ fn cmd_verify(dir: PathBuf) {
     }
     let sums_ok = sha256_bytes(sums.as_bytes());
     if bad == 0 {
-        println!("verify OK: {ok} files match; SHA256SUMS digest {} matches release", sums_ok);
+        println!(
+            "verify OK: {ok} files match; SHA256SUMS digest {} matches release",
+            sums_ok
+        );
     } else {
         die(&format!("verify FAILED: {bad} problem(s), {ok} file(s) ok"));
     }
@@ -222,7 +233,10 @@ mod tests {
     fn tempdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(
             "vidi_models_test_{tag}_{}",
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         fs::create_dir_all(d.join("sub")).unwrap();
         d
