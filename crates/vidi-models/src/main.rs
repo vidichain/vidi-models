@@ -5,7 +5,7 @@
 //!
 //!   vidi-models pack <dir>     write SHA256SUMS + manifest.json into <dir>
 //!   vidi-models verify <dir>   recompute every hash, compare, report, exit code
-//!   vidi-models anchor <dir>   print the SHA256SUMS digest (the on-chain anchor)
+//!   vidi-models anchor <dir>   print the SHA256SUMS digest (anchor value; on-chain anchoring planned)
 //!   vidi-models dist <src> <out>  runtime-closure distribution of a source pack
 //!   vidi-models fetch <spec> <out> chunked resumable fetch, then full verify
 //!
@@ -17,8 +17,9 @@
 //! - SHA256SUMS, manifest.json and chunks.json are metadata and excluded from
 //!   hashing.
 //!
-//! The anchor digest printed by `anchor` is the value to record on-chain, so
-//! anyone can prove a downloaded pack is the pack that was released.
+//! The digest printed by `anchor` is the value reserved for on-chain
+//! anchoring (planned); the published `SHA256SUMS` already lets anyone
+//! prove a downloaded pack is the pack that was released.
 //!
 //! dist/fetch (2026-11-18, D5 fleet lane): the mining runtime reads only the
 //! pre-quantized tensors (expected/pack/*.w8.bin + *.s.bin), the gains and the
@@ -63,7 +64,7 @@ fn main() {
                 "usage: vidi-models <pack|verify|anchor> <dir>\n\
                  pack   write SHA256SUMS + manifest.json into <dir>\n\
                  verify recompute and compare all hashes (exit 1 on any mismatch)\n\
-                 anchor print the SHA256SUMS digest — the on-chain anchor value\n\
+                 anchor print the SHA256SUMS digest — the anchor value (on-chain anchoring planned)\n\
                  dist <src> <out>\n\
                  fetch <dir:<path>|http://host[:port]/base/> <out> [--chunk <bytes>]"
             );

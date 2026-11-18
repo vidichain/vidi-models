@@ -3,8 +3,8 @@
 Distribute model weights verifiably. VIDI's mining work is real inference,
 so miners download large weight packs — and must be able to prove the pack
 they downloaded is the pack that was released. Weights are **never committed
-to git**; they ship as release artifacts, and the digest of each pack is
-anchored on-chain.
+to git**; they ship as release artifacts with a published `SHA256SUMS`, and
+on-chain anchoring of the digest is planned.
 
 ## Commands
 
@@ -12,11 +12,11 @@ anchored on-chain.
 |---|---|
 | `vidi-models pack <dir>` | hash every file under `<dir>` and write `SHA256SUMS` + `manifest.json` |
 | `vidi-models verify <dir>` | recompute every hash and compare (exit 1 on missing/unlisted/mismatched files) |
-| `vidi-models anchor <dir>` | print the `SHA256SUMS` digest — the value to record on-chain |
+| `vidi-models anchor <dir>` | print the `SHA256SUMS` digest — the value reserved for on-chain anchoring |
 
 ```sh
 vidi-models pack ./pack-0.6b-int8
-vidi-models anchor ./pack-0.6b-int8     # -> 9f2c…  record this on-chain
+vidi-models anchor ./pack-0.6b-int8     # -> 9f2c…  the anchor value (anchoring planned)
 vidi-models verify ./pack-0.6b-int8     # -> verify OK: 12 files match
 ```
 
@@ -29,7 +29,7 @@ vidi-models verify ./pack-0.6b-int8     # -> verify OK: 12 files match
   reproducible.
 - Verification is three-way: per-file hashes, exact path-set equality
   (missing and unlisted files both fail), and the overall `SHA256SUMS`
-  digest that the on-chain anchor refers to.
+  digest reserved for on-chain anchoring.
 
 ## Layout
 

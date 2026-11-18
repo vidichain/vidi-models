@@ -5,7 +5,7 @@ edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/vidichain/vidi-models"
 homepage = "https://vidichain.org"
-description = "Verifiable model-pack release artifacts: SHA256SUMS + manifest with an on-chain anchor digest"
+description = "Verifiable model-pack release artifacts: SHA256SUMS + manifest (on-chain anchoring planned)"
 keywords = ["model-pack", "sha256", "reproducible-builds", "artifacts"]
 categories = ["command-line-utilities", "development-tools"]
 
