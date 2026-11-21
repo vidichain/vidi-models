@@ -254,12 +254,11 @@ fn serve_dir(dir: PathBuf) -> (String, std::thread::JoinHandle<()>) {
                 .to_string();
             let rel = path.trim_start_matches('/');
             let full = dir.join(rel);
-            let responded = if let Ok(data) = fs::read(&full) {
+            if let Ok(data) = fs::read(&full) {
                 if data.is_empty() {
                     let _ = s.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     );
-                    true
                 } else {
                     match range {
                         Some((start, end)) => {
@@ -284,15 +283,12 @@ fn serve_dir(dir: PathBuf) -> (String, std::thread::JoinHandle<()>) {
                             let _ = s.write_all(&data);
                         }
                     }
-                    true
                 }
             } else {
                 let _ = s.write_all(
                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
-                true
-            };
-            let _ = responded;
+            }
             // graceful close (see fn doc): FIN, then drain until the client
             // hangs up — never drop with response bytes still unread
             let _ = s.shutdown(std::net::Shutdown::Write);
