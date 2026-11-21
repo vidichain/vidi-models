@@ -13,7 +13,7 @@
 //! - http range: the same fetch over a hand-rolled HTTP/1.1 Range server.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
@@ -215,6 +215,11 @@ fn walk_tmps(dir: &std::path::Path) -> Vec<PathBuf> {
 }
 
 /// Minimal HTTP/1.1 Range server over the dist dir (test stub, std-only).
+/// Closes every connection GRACEFULLY: half-close the write side, then drain
+/// reads to EOF before dropping — dropping a socket with unread data in
+/// flight sends RST on Windows, which can kill the client's `read_to_end`
+/// mid-response (os error 10054). Three parallel fetch tests made this flake
+/// (batch 34i M3 gate find); the graceful close is the root fix, not a retry.
 fn serve_dir(dir: PathBuf) -> (String, std::thread::JoinHandle<()>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap().to_string();
@@ -249,39 +254,53 @@ fn serve_dir(dir: PathBuf) -> (String, std::thread::JoinHandle<()>) {
                 .to_string();
             let rel = path.trim_start_matches('/');
             let full = dir.join(rel);
-            let Ok(data) = fs::read(&full) else {
+            let responded = if let Ok(data) = fs::read(&full) {
+                if data.is_empty() {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    true
+                } else {
+                    match range {
+                        Some((start, end)) => {
+                            let end = end
+                                .unwrap_or(data.len() as u64 - 1)
+                                .min(data.len() as u64 - 1);
+                            let start = start.min(end);
+                            let slice = &data[start as usize..=(end as usize)];
+                            let head = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                slice.len()
+                            );
+                            let _ = s.write_all(head.as_bytes());
+                            let _ = s.write_all(slice);
+                        }
+                        None => {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = s.write_all(head.as_bytes());
+                            let _ = s.write_all(&data);
+                        }
+                    }
+                    true
+                }
+            } else {
                 let _ = s.write_all(
                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
-                continue;
+                true
             };
-            if data.is_empty() {
-                let _ = s.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                );
-                continue;
-            }
-            match range {
-                Some((start, end)) => {
-                    let end = end
-                        .unwrap_or(data.len() as u64 - 1)
-                        .min(data.len() as u64 - 1);
-                    let start = start.min(end);
-                    let slice = &data[start as usize..=(end as usize)];
-                    let head = format!(
-                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        slice.len()
-                    );
-                    let _ = s.write_all(head.as_bytes());
-                    let _ = s.write_all(slice);
-                }
-                None => {
-                    let head = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        data.len()
-                    );
-                    let _ = s.write_all(head.as_bytes());
-                    let _ = s.write_all(&data);
+            let _ = responded;
+            // graceful close (see fn doc): FIN, then drain until the client
+            // hangs up — never drop with response bytes still unread
+            let _ = s.shutdown(std::net::Shutdown::Write);
+            loop {
+                let mut sink = [0u8; 4096];
+                match reader.read(&mut sink) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
                 }
             }
         }
