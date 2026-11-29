@@ -57,6 +57,7 @@ fn main() {
         Some("pack") => cmd_pack(dir_of(&args, 1)),
         Some("verify") => cmd_verify(dir_of(&args, 1)),
         Some("anchor") => cmd_anchor(dir_of(&args, 1)),
+        Some("eval") => cmd_eval(&args[1..]),
         Some("dist") => cmd_dist(dir_of(&args, 1), dir_of(&args, 2)),
         Some("fetch") => cmd_fetch(&args, dir_of(&args, 2)),
         _ => {
@@ -610,6 +611,234 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
 fn die(msg: &str) -> ! {
     eprintln!("error: {msg}");
     std::process::exit(1);
+}
+
+// ---------------------------------------------------------------------------
+// 34z-70 (Q1b): the eval runner. Loads a chain-native pack with the CPU
+// reference engine, runs a forward per seed line, derives each example's
+// logits digest with the ONE kernels-ref implementation, and folds them into a
+// result digest (N in the preimage, dataset line order). The result digest is
+// what an `eval.run` acta receipt binds; signing is the existing `vidi-acta`
+// CLI step over the digests printed here.
+// ---------------------------------------------------------------------------
+
+fn hex32(s: &str) -> [u8; 32] {
+    let b = s.as_bytes();
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = (b[2 * i] as char).to_digit(16).unwrap_or(0) as u8;
+        let lo = (b[2 * i + 1] as char).to_digit(16).unwrap_or(0) as u8;
+        out[i] = (hi << 4) | lo;
+    }
+    out
+}
+
+fn hexs32(b: &[u8; 32]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// v1 dataset line type = a seed: 64 lowercase hex, or a decimal u64
+/// (LE-padded into 32 bytes). (S8 tokenizer not landed; text datasets deferred.)
+fn parse_seed_line(l: &str) -> [u8; 32] {
+    if l.len() == 64 && l.bytes().all(|c| c.is_ascii_hexdigit()) {
+        hex32(l)
+    } else if let Ok(v) = l.parse::<u64>() {
+        let mut s = [0u8; 32];
+        s[..8].copy_from_slice(&v.to_le_bytes());
+        s
+    } else {
+        die(&format!("eval seed line: not 64-hex and not a u64: {l:?}"))
+    }
+}
+
+fn cmd_eval(args: &[String]) {
+    let pack_dir = dir_of(args, 0);
+    let dataset = dir_of(args, 1);
+    let mut i = 2;
+    let mut config_path: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--config" => {
+                config_path = Some(PathBuf::from(
+                    args.get(i + 1).cloned().unwrap_or_else(|| die("--config needs a path")),
+                ));
+                i += 2;
+            }
+            "--out" => {
+                out_path = Some(PathBuf::from(
+                    args.get(i + 1).cloned().unwrap_or_else(|| die("--out needs a path")),
+                ));
+                i += 2;
+            }
+            other => die(&format!("unknown eval arg: {other}")),
+        }
+    }
+
+    // ---- load the pack via the CPU reference engine (kernels-ref recipe)
+    let man: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(pack_dir.join("manifest.json"))
+            .unwrap_or_else(|e| die(&format!("manifest: {e}"))),
+    )
+    .unwrap_or_else(|e| die(&format!("manifest json: {e}")));
+    vidi_kernels_ref::tables::verify_tables().unwrap_or_else(|e| die(&e));
+    let tied = man["tied"].as_bool().unwrap_or(false);
+    let wpath = pack_dir.join("weights.float32.bin");
+
+    use std::io::{Seek, SeekFrom};
+    let mut raw2d: Vec<vidi_kernels_ref::pack::RawTensor> = Vec::new();
+    let mut gains_raw: Vec<(String, Vec<f64>)> = Vec::new();
+    {
+        let index = man["weights"]["index"]
+            .as_object()
+            .unwrap_or_else(|| die("manifest weights.index"));
+        let mut f = File::open(&wpath).unwrap_or_else(|e| die(&format!("open weights: {e}")));
+        for (name, ent) in index.iter() {
+            let off = ent["offset"].as_u64().unwrap_or(0);
+            let count = ent["count"].as_u64().unwrap_or(0) as usize;
+            let shape: Vec<usize> = ent["shape"]
+                .as_array()
+                .map(|a| a.iter().map(|v| v.as_u64().unwrap_or(0) as usize).collect())
+                .unwrap_or_default();
+            let mut raw = vec![0u8; count * 4];
+            f.seek(SeekFrom::Start(off)).unwrap_or_else(|e| die(&format!("seek: {e}")));
+            f.read_exact(&mut raw).unwrap_or_else(|e| die(&format!("read tensor: {e}")));
+            let data: Vec<f64> = raw
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64)
+                .collect();
+            drop(raw);
+            if shape.len() == 2 {
+                raw2d.push(vidi_kernels_ref::pack::RawTensor {
+                    name: name.clone(),
+                    rows: shape[0],
+                    cols: shape[1],
+                    data,
+                });
+            } else {
+                gains_raw.push((name.clone(), data));
+            }
+        }
+    }
+    let freqs: Vec<i64> = man["freqs_q"]
+        .as_array()
+        .unwrap_or_else(|| die("manifest freqs_q"))
+        .iter()
+        .map(|v| v.as_i64().unwrap_or(0))
+        .collect();
+    let hexs = man["sqrt_hd_bits"].as_str().unwrap_or_else(|| die("manifest sqrt_hd_bits"));
+    let hd_bytes: Vec<u8> = (0..hexs.len() / 2)
+        .map(|k| u8::from_str_radix(&hexs[2 * k..2 * k + 2], 16).unwrap_or(0))
+        .collect();
+    let sqrt_hd_bits =
+        u64::from_le_bytes(hd_bytes.try_into().unwrap_or_else(|_| die("sqrt_hd_bits length")));
+    let pack = vidi_kernels_ref::pack::Pack::build(&raw2d, &gains_raw, tied, &freqs, sqrt_hd_bits, true)
+        .unwrap_or_else(|e| die(&e));
+    drop(raw2d);
+    drop(gains_raw);
+
+    let cfg = &man["config"];
+    let dims = vidi_kernels_ref::engine::Dims {
+        h: cfg["h"].as_u64().unwrap_or(0) as usize,
+        l: cfg["l"].as_u64().unwrap_or(0) as usize,
+        nh: cfg["nh"].as_u64().unwrap_or(0) as usize,
+        kvh: cfg["kvh"].as_u64().unwrap_or(0) as usize,
+        hd: cfg["hd"].as_u64().unwrap_or(0) as usize,
+        rep: cfg["rep"].as_u64().unwrap_or(0) as usize,
+        vocab: cfg["vocab"].as_u64().unwrap_or(0) as usize,
+        inter: cfg["inter"].as_u64().unwrap_or(0) as usize,
+    };
+    let vocab = dims.vocab;
+    let engine = vidi_kernels_ref::engine::Engine::new(&pack, dims);
+
+    // ---- run each seed line
+    let text = fs::read_to_string(&dataset).unwrap_or_else(|e| die(&format!("dataset: {e}")));
+    let mut seeds: Vec<[u8; 32]> = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        seeds.push(parse_seed_line(l));
+    }
+    if seeds.is_empty() {
+        die("eval dataset has no seed lines");
+    }
+    let mut per: Vec<([u8; 32], String)> = Vec::new();
+    for seed in &seeds {
+        let ids = pow2_pcg64::prompt_from_seed(seed, vocab as u64, 384);
+        let (_tape, logits) = engine.forward(&ids);
+        let n = ids.len();
+        let ld = vidi_kernels_ref::digest::logits_digest(&logits, n, vocab);
+        per.push((*seed, ld));
+    }
+
+    // ---- result digest: domain ‖ N(le) ‖ per-line(seed32 ‖ digest32) in
+    // dataset order. N guards against truncation ambiguity.
+    let result = {
+        let mut h = Sha256::new();
+        h.update(b"vidi/test/v0/eval/v1|");
+        h.update((per.len() as u64).to_le_bytes());
+        for (seed, ld) in &per {
+            h.update(seed);
+            h.update(hex32(ld));
+        }
+        h.finalize().iter().map(|x| format!("{x:02x}")).collect::<String>()
+    };
+
+    let dataset_digest = {
+        let b = fs::read(&dataset).unwrap_or_else(|e| die(&format!("dataset read: {e}")));
+        let mut h = Sha256::new();
+        h.update(&b);
+        h.finalize().iter().map(|x| format!("{x:02x}")).collect::<String>()
+    };
+    let config_digest = match &config_path {
+        Some(c) => {
+            let b = fs::read(c).unwrap_or_else(|e| die(&format!("config read: {e}")));
+            let mut h = Sha256::new();
+            h.update(&b);
+            h.finalize().iter().map(|x| format!("{x:02x}")).collect::<String>()
+        }
+        None => {
+            eprintln!("(no --config: config ref omitted; the re-run closure is not pinned)");
+            String::new()
+        }
+    };
+    let model_anchor = {
+        let p = pack_dir.join("SHA256SUMS");
+        if p.exists() {
+            let b = fs::read(&p).unwrap_or_default();
+            let mut h = Sha256::new();
+            h.update(&b);
+            h.finalize().iter().map(|x| format!("{x:02x}")).collect::<String>()
+        } else {
+            eprintln!("(no SHA256SUMS in pack dir: model ref omitted — run `pack` first)");
+            String::new()
+        }
+    };
+
+    let mut body = String::new();
+    body.push_str(&format!("result_digest {result}\n"));
+    body.push_str(&format!("dataset_sha256 {dataset_digest}\n"));
+    if !config_digest.is_empty() {
+        body.push_str(&format!("config_sha256 {config_digest}\n"));
+    }
+    if !model_anchor.is_empty() {
+        body.push_str(&format!("model_anchor {model_anchor}\n"));
+    }
+    body.push_str(&format!("examples {}\n", per.len()));
+    for (seed, ld) in &per {
+        body.push_str(&format!("example {} {}\n", hexs32(seed), ld));
+    }
+    if let Some(out) = &out_path {
+        fs::write(out, &body).unwrap_or_else(|e| die(&format!("write out: {e}")));
+    }
+    print!("{body}");
+    eprintln!(
+        "(eval.run receipt = `vidi-acta sign-v2 <key> --domain … --action eval.run \
+         --object dataset:sha256:{dataset_digest} --ref model|model|-|{model_anchor} \
+         --ref config|config|-|{config_digest} --ref result|result|-|{result}`)"
+    );
 }
 
 #[cfg(test)]

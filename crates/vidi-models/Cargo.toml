@@ -16,3 +16,9 @@ path = "src/main.rs"
 [dependencies]
 sha2 = "0.10"
 serde_json = "1"
+# 34z-70 (Q1b): the eval runner loads a chain-native pack via the CPU reference
+# engine (kernels-ref) and derives the prompt from a seed (pow2-pcg64, ONE
+# derivation). The eval.run receipt is signed by the existing `vidi-acta` CLI
+# over the digests this bin prints (no in-binary key handling here).
+vidi-kernels-ref = { path = "../../../vidi-kernels/crates/vidi-kernels-ref" }
+pow2-pcg64 = { path = "../../../vidi-kernels/crates/pow2-pcg64" }
