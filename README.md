@@ -13,11 +13,14 @@ on-chain anchoring of the digest is planned.
 | `vidi-models pack <dir>` | hash every file under `<dir>` and write `SHA256SUMS` + `manifest.json` |
 | `vidi-models verify <dir>` | recompute every hash and compare (exit 1 on missing/unlisted/mismatched files) |
 | `vidi-models anchor <dir>` | print the `SHA256SUMS` digest — the value reserved for on-chain anchoring |
+| `vidi-models eval <pack> <dataset> [--config <c>] [--out <f>]` | run the pack's eval runner and emit a result digest as an acta receipt |
+| `vidi-models dist <src> <out>` | fleet lane: pack a runtime closure for distribution |
+| `vidi-models fetch <spec> <out> [--chunk <bytes>]` | fleet lane: fetch with chunked resumable transfer |
 
 ```sh
 vidi-models pack ./pack-0.6b-int8
 vidi-models anchor ./pack-0.6b-int8     # -> 9f2c…  the anchor value (anchoring planned)
-vidi-models verify ./pack-0.6b-int8     # -> verify OK: 12 files match
+vidi-models verify ./pack-0.6b-int8     # -> verify OK: <n> files match; SHA256SUMS digest … matches release
 ```
 
 ## Conventions
@@ -39,7 +42,7 @@ vidi-models verify ./pack-0.6b-int8     # -> verify OK: 12 files match
 
 Companion repos: [`vidi-mine/`](../vidi-mine/) consumes the packs
 (`TN_PACK_DIR`), [`vidi-node/`](../vidi-node/) holds the chain the anchor
-is recorded on.
+will be recorded on.
 
 Testnet tokens have no value.
 
