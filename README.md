@@ -23,6 +23,15 @@ vidi-models anchor ./pack-0.6b-int8     # -> 9f2c…  the anchor value (anchorin
 vidi-models verify ./pack-0.6b-int8     # -> verify OK: <n> files match; SHA256SUMS digest … matches release
 ```
 
+## Exit codes
+
+| code | trigger |
+|---|---|
+| 0 | success (`verify OK` prints and the process returns) |
+| 1 | any operational failure — IO/transport, malformed artifacts, a hash mismatch, a corrupted chunk, the transcendental-table fingerprint check, a rejected pack build |
+| 2 | usage — unknown command or a missing positional argument |
+| 9 | fetch drill hook (`VIDI_FETCH_DIE_AFTER_CHUNKS` — test-only abort) |
+
 ## Conventions
 
 - `SHA256SUMS` uses the coreutils line format `<64-hex>  <path>` (two
