@@ -180,11 +180,12 @@ fn pack_dir(dir: PathBuf, manifest_name: &str) {
         "sha256sums_sha256": sums_digest,
     });
     let mut f = File::create(dir.join(SUMS_FILE)).unwrap_or_else(|e| die(&format!("write: {e}")));
-    f.write_all(sums.as_bytes()).unwrap();
+    f.write_all(sums.as_bytes())
+        .unwrap_or_else(|e| die(&format!("write: {e}")));
     let mut f =
         File::create(dir.join(manifest_name)).unwrap_or_else(|e| die(&format!("write: {e}")));
     f.write_all(serde_json::to_string_pretty(&manifest).unwrap().as_bytes())
-        .unwrap();
+        .unwrap_or_else(|e| die(&format!("write: {e}")));
     println!(
         "packed {} files; SHA256SUMS digest (on-chain anchor): {}",
         files.len(),
