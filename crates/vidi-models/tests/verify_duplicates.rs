@@ -59,34 +59,21 @@ fn pack(dir: &Path, payloads: &[(&str, &[u8])]) {
     );
 }
 
-/// Overwrite the value of a single-key line inside the pretty-printed
-/// manifest (its format is `serde_json::to_string_pretty`, so the field
-/// sits on one line: `  "sha256sums_sha256": "<64hex>",`).
+/// Overwrite the manifest's pinned digest via serde_json parse+serialize —
+/// zero pretty-format assumptions (the line-rewrite variant of this fixture
+/// produced an invalid trailing comma on a foreign environment; a fixture
+/// must never itself be malformed).
 fn rewrite_manifest_field(dir: &Path, new_digest: &str) {
     let manifest_path = dir.join("manifest.json");
-    let manifest = std::fs::read_to_string(&manifest_path).unwrap();
-    let mut hit = 0;
-    let rewritten: String = manifest
-        .lines()
-        .map(|l| {
-            if l.contains("\"sha256sums_sha256\"") {
-                hit += 1;
-                let indent = l.len() - l.trim_start().len();
-                let comma = if l.trim_end().ends_with(',') { "," } else { "" };
-                format!(
-                    "{}\"sha256sums_sha256\": \"{}\"{}",
-                    " ".repeat(indent),
-                    new_digest,
-                    comma
-                )
-            } else {
-                l.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_eq!(hit, 1, "exactly one pinned-digest line expected");
-    std::fs::write(&manifest_path, rewritten + "\n").unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    let mut m = manifest;
+    m["sha256sums_sha256"] = serde_json::Value::String(new_digest.to_string());
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&m).unwrap() + "\n",
+    )
+    .unwrap();
 }
 
 /// A clean pack verifies clean — the baseline the two refusal pins stand on.
@@ -157,5 +144,16 @@ fn sums_digest_crosscheck_faces() {
     assert!(
         stderr.contains("SUMS-DIGEST MISMATCH"),
         "typed banner expected, stderr: {stderr}"
+    );
+
+    // face 3: a MALFORMED manifest is a typed parse rejection — the strict
+    // parser refuses to bless a dir whose manifest is not valid JSON
+    // (34zP79 rerun: this face IS the correct behavior; pin it explicitly).
+    std::fs::write(&manifest_path, "{ not json at all").unwrap();
+    let (status, _stdout, stderr) = run_verify(&dir);
+    assert!(!status.success(), "malformed manifest must fail the verify");
+    assert!(
+        stderr.contains("parse manifest"),
+        "typed parse-rejection banner expected, stderr: {stderr}"
     );
 }
