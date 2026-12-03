@@ -704,8 +704,10 @@ fn cmd_eval(args: &[String]) {
             f.seek(SeekFrom::Start(off)).unwrap_or_else(|e| die(&format!("seek: {e}")));
             f.read_exact(&mut raw).unwrap_or_else(|e| die(&format!("read tensor: {e}")));
             let data: Vec<f64> = raw
-                .chunks_exact(4)
-                .map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c) as f64)
                 .collect();
             drop(raw);
             if shape.len() == 2 {
