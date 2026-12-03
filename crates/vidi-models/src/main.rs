@@ -3,11 +3,11 @@
 //! Model weights are never committed to git (project red line). They ship as
 //! release artifacts; this tool makes them verifiable:
 //!
-//!   vidi-models pack <dir>     write SHA256SUMS + manifest.json into <dir>
-//!   vidi-models verify <dir>   recompute every hash, compare, report, exit code
-//!   vidi-models anchor <dir>   print the SHA256SUMS digest (anchor value; on-chain anchoring planned)
-//!   vidi-models dist <src> <out>  runtime-closure distribution of a source pack
-//!   vidi-models fetch <spec> <out> chunked resumable fetch, then full verify
+//!   vidi-models pack \<dir\>     write SHA256SUMS + manifest.json into \<dir\>
+//!   vidi-models verify \<dir\>   recompute every hash, compare, report, exit code
+//!   vidi-models anchor \<dir\>   print the SHA256SUMS digest (anchor value; on-chain anchoring planned)
+//!   vidi-models dist \<src\> \<out\>  runtime-closure distribution of a source pack
+//!   vidi-models fetch \<spec\> \<out\> chunked resumable fetch, then full verify
 //!
 //! Conventions:
 //! - SHA256SUMS lines are `<64-hex>  <relative path>` (two spaces, coreutils
