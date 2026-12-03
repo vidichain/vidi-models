@@ -210,11 +210,25 @@ fn cmd_verify(dir: PathBuf) {
             (p.trim().to_string(), h.to_string())
         })
         .collect();
-    // set equality between listed paths and on-disk files
+    // set equality between listed paths and on-disk files — and duplicate
+    // SHA256SUMS lines are refused outright: a repeated path means the sums
+    // file was hand-edited or a pack step ran twice, and the anchor digest
+    // covers the raw bytes, so silence here would bless a file whose bytes
+    // nobody pinned (34zP79; found by 34zP77).
     let listed_set: std::collections::BTreeSet<&str> =
         listed.iter().map(|(p, _)| p.as_str()).collect();
     let disk_set: std::collections::BTreeSet<&str> = files.iter().map(String::as_str).collect();
     let mut bad = 0usize;
+    if listed.len() != listed_set.len() {
+        let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
+        for (p, _) in &listed {
+            *counts.entry(p.as_str()).or_insert(0) += 1;
+        }
+        for (p, n) in counts.into_iter().filter(|(_, n)| *n > 1) {
+            eprintln!("DUPLICATE SUMS LINE: {p} (listed {n} times)");
+            bad += 1;
+        }
+    }
     for p in listed_set.difference(&disk_set) {
         eprintln!("MISSING on disk: {p}");
         bad += 1;
@@ -237,6 +251,25 @@ fn cmd_verify(dir: PathBuf) {
         }
     }
     let sums_ok = sha256_bytes(sums.as_bytes());
+    // cross-check the sums digest against the release manifest when one is
+    // present (the pack face pins sha256sums_sha256 there — 34zP79). A
+    // manifest-less dir has nothing to cross against; the digest still prints.
+    let manifest_path = dir.join(MANIFEST_FILE);
+    if manifest_path.is_file() {
+        let manifest: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(&manifest_path)
+                .unwrap_or_else(|e| die(&format!("read manifest: {e}"))),
+        )
+        .unwrap_or_else(|e| die(&format!("parse manifest: {e}")));
+        match manifest.get("sha256sums_sha256").and_then(|v| v.as_str()) {
+            Some(pinned) if pinned == sums_ok => {}
+            Some(pinned) => {
+                eprintln!("SUMS-DIGEST MISMATCH vs manifest: sums {sums_ok}, manifest pins {pinned}");
+                bad += 1;
+            }
+            None => eprintln!("manifest has no sha256sums_sha256 field — cross-check skipped"),
+        }
+    }
     if bad == 0 {
         println!(
             "verify OK: {ok} files match; SHA256SUMS digest {} matches release",
