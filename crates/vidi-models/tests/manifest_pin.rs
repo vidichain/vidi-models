@@ -20,6 +20,7 @@
 //!      and is detectable offline
 //!   4. DETERMINISM — packing two identical trees yields byte-identical
 //!      SHA256SUMS and manifest (no timestamps)
+//!
 //! plus the verify refusal faces (tamper/missing/unlisted) and the metadata
 //! exclusion pins.
 //!
@@ -144,7 +145,7 @@ fn run(args: &[&str]) -> (i32, String, String) {
 #[test]
 fn pack_order_integrity_and_no_duplicates_hold() {
     let dir = make_tree("pin");
-    let (code, out, err) = run(&["pack", dir.to_str().unwrap()]);
+    let (code, _out, err) = run(&["pack", dir.to_str().unwrap()]);
     assert_eq!(code, 0, "pack failed: {err}");
 
     let disk = walk(&dir);
@@ -252,7 +253,7 @@ fn pack_is_byte_deterministic_across_repacks() {
 #[test]
 fn verify_refuses_tamper_missing_and_unlisted() {
     let dir = make_tree("ver");
-    let (code, out, err) = run(&["pack", dir.to_str().unwrap()]);
+    let (code, _out, err) = run(&["pack", dir.to_str().unwrap()]);
     assert_eq!(code, 0, "pack failed: {err}");
 
     // pristine: verify OK
