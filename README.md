@@ -30,7 +30,7 @@ vidi-models verify ./pack-0.6b-int8     # -> verify OK: <n> files match; SHA256S
 | 0 | success (`verify OK` prints and the process returns) |
 | 1 | any operational failure — IO/transport, malformed artifacts, a hash mismatch, a corrupted chunk, the transcendental-table fingerprint check, a rejected pack build |
 | 2 | usage — unknown command or a missing positional argument |
-| 9 | fetch drill hook (`VIDI_FETCH_DIE_AFTER_CHUNKS` — test-only abort) |
+| 9 | fetch drill hook (`VIDI_FETCH_DIE_AFTER_CHUNKS` — test-only abort after N chunks; a malformed value is ignored) |
 
 ## Conventions
 
@@ -42,7 +42,8 @@ vidi-models verify ./pack-0.6b-int8     # -> verify OK: <n> files match; SHA256S
 - Verification is three-way: per-file hashes, exact path-set equality
   (missing and unlisted files both fail), and the overall `SHA256SUMS`
   digest reserved for on-chain anchoring.
-- `VIDI_MODELS_CHUNK` overrides the dist chunk size (bytes; default 64 MiB)
+- `VIDI_MODELS_CHUNK` overrides the dist chunk size (bytes; default 64 MiB;
+  a malformed value falls back to the default)
   — the `--chunk` flag on `fetch` sets the same thing per run and must
   match the chunks.json table.
 
