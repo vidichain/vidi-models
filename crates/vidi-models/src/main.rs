@@ -66,6 +66,7 @@ fn main() {
                  pack   write SHA256SUMS + manifest.json into <dir>\n\
                  verify recompute and compare all hashes (exit 1 on any mismatch)\n\
                  anchor print the SHA256SUMS digest — the anchor value (on-chain anchoring planned)\n\
+                 eval <pack> <dataset> [--config <c>] [--out <f>]\n\
                  dist <src> <out>\n\
                  fetch <dir:<path>|http://host[:port]/base/> <out> [--chunk <bytes>]"
             );

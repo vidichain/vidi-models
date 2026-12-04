@@ -42,6 +42,9 @@ vidi-models verify ./pack-0.6b-int8     # -> verify OK: <n> files match; SHA256S
 - Verification is three-way: per-file hashes, exact path-set equality
   (missing and unlisted files both fail), and the overall `SHA256SUMS`
   digest reserved for on-chain anchoring.
+- `VIDI_MODELS_CHUNK` overrides the dist chunk size (bytes; default 64 MiB)
+  — the `--chunk` flag on `fetch` sets the same thing per run and must
+  match the chunks.json table.
 
 ## Layout
 
