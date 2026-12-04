@@ -763,7 +763,20 @@ fn cmd_eval(args: &[String]) {
         .map(|v| v.as_i64().unwrap_or(0))
         .collect();
     let hexs = man["sqrt_hd_bits"].as_str().unwrap_or_else(|| die("manifest sqrt_hd_bits"));
-    let hd_bytes: Vec<u8> = (0..hexs.len() / 2)
+    // fail-closed decode (34zP116 ruling): the string must be even-length
+    // ASCII hex — the old decode sliced the STRING by bytes, so a multibyte
+    // value panicked on a non-char-boundary (found by the hostile corpus).
+    // The charset/length check runs BEFORE any slicing: hostile shapes die
+    // typed, never panic. Uppercase stays accepted (from_str_radix took it
+    // before — the acceptance surface is unchanged).
+    let raw = hexs.as_bytes();
+    if !raw.len().is_multiple_of(2) || !raw.iter().all(|b| b.is_ascii_hexdigit()) {
+        die(&format!(
+            "sqrt_hd_bits: expected even-length ASCII hex, got {} bytes with non-hex content",
+            raw.len()
+        ));
+    }
+    let hd_bytes: Vec<u8> = (0..raw.len() / 2)
         .map(|k| u8::from_str_radix(&hexs[2 * k..2 * k + 2], 16).unwrap_or(0))
         .collect();
     let sqrt_hd_bits =

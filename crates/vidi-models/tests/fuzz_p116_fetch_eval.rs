@@ -274,36 +274,25 @@ fn eval_manifest_gates_die_typed() {
 }
 
 #[test]
-fn sqrt_hd_bits_hostile_shapes_their_actual_faces() {
-    // Census face, pinned precisely (34zP116): the sqrt_hd_bits decode
-    // slices the manifest STRING by bytes — `&hexs[2k..2k+2]` — and the two
-    // hostile shapes land on DIFFERENT faces:
-    //   - odd ASCII length: every slice stays on a char boundary, the
-    //     non-hex bytes fall to unwrap_or(0), and the byte-count gate dies
-    //     typed ("sqrt_hd_bits length", exit 1).
-    //   - MULTIBYTE value: the byte index 2k lands inside a multi-byte char
-    //     (a non-boundary) and the string slice PANICS — exit 101. Found by
-    //     this census; pinned LOUDLY as the current face, fix pending a
-    //     ruling (tests-only unit).
-    let (pack, ds) = eval_pack(
-        "evsq-odd",
-        r#"{"weights":{"index":{}},"freqs_q":[],"sqrt_hd_bits":"xyz"}"#,
-        "1\n",
-    );
-    let (code, _, err) = run_eval(&pack, &ds);
-    assert_eq!(code, 1, "odd ASCII length dies typed at the length gate");
-    assert!(err.contains("sqrt_hd_bits length"), "got: {err}");
-
-    let (pack, ds) = eval_pack(
-        "evsq-mb",
-        r#"{"weights":{"index":{}},"freqs_q":[],"sqrt_hd_bits":"中"}"#,
-        "1\n",
-    );
-    let (code, _, _) = run_eval(&pack, &ds);
-    assert_eq!(
-        code, 101,
-        "FINDING: a multibyte sqrt_hd_bits currently panics (non-boundary byte slice), got exit {code}"
-    );
+fn sqrt_hd_bits_hostile_shapes_die_typed() {
+    // RULING PIN (34zP116, fixed): the sqrt_hd_bits decode now checks
+    // even-length ASCII hex BEFORE slicing, so both hostile shapes die
+    // typed with the named face — the multibyte shape used to panic on a
+    // non-boundary byte slice (exit 101), the odd-ASCII shape used to
+    // fall through to the length gate; both now refuse by name, exit 1.
+    for (tag, bad) in [("odd-ascii", "xyz"), ("multibyte", "中"), ("punct", "0x02")] {
+        let (pack, ds) = eval_pack(
+            &format!("evsq-{tag}"),
+            r#"{"weights":{"index":{}},"freqs_q":[],"sqrt_hd_bits":"PLACE"}"#.replace("PLACE", bad).as_str(),
+            "1\n",
+        );
+        let (code, _, err) = run_eval(&pack, &ds);
+        assert_eq!(code, 1, "sqrt_hd_bits {bad:?} must die typed, got exit {code}");
+        assert!(
+            err.contains("expected even-length ASCII hex"),
+            "the refusal names the shape: {err}"
+        );
+    }
 }
 
 #[test]
