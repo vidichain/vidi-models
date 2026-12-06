@@ -22,3 +22,6 @@ serde_json = "1"
 # over the digests this bin prints (no in-binary key handling here).
 vidi-kernels-ref = { path = "../../../vidi-kernels/crates/vidi-kernels-ref" }
 pow2-pcg64 = { path = "../../../vidi-kernels/crates/pow2-pcg64" }
+
+[lints.rust]
+unsafe_code = "forbid"
