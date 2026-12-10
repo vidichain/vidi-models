@@ -329,3 +329,85 @@ fn fetch_over_http_passes_verify() {
     fs::remove_dir_all(&dist).ok();
     fs::remove_dir_all(&out).ok();
 }
+
+// ---------------- 34zA2 M-1 / M-3: metadata paths may not escape ----------------
+
+/// M-1: a chunks.json path that leaves the output directory is refused
+/// BEFORE any directory creation, write or rename. Both published variants
+/// are pinned: relative `..` and an absolute path (PathBuf::join discards
+/// the base for the latter).
+#[test]
+fn fetch_refuses_path_escape_before_any_write() {
+    for tag in ["rel", "abs"] {
+        let src = tempdir(&format!("hostile_src_{tag}"));
+        let out = tempdir(&format!("hostile_out_{tag}"));
+        let victim_dir = out
+            .parent()
+            .unwrap()
+            .join(format!("victim_{tag}_{}", std::process::id()));
+        let victim = victim_dir.join("pwned.txt");
+        let rel = if tag == "rel" {
+            format!("../{}/pwned.txt", victim_dir.file_name().unwrap().to_str().unwrap())
+        } else {
+            victim.to_str().unwrap().to_string()
+        };
+        let chunks = serde_json::json!({"chunk_size": 4, "files": [{
+            "path": rel, "bytes": 4,
+            "sha256": "0".repeat(64),
+            "chunks": [{"off": 0, "len": 4, "sha256": "0".repeat(64)}]
+        }]});
+        fs::write(src.join("chunks.json"), chunks.to_string()).unwrap();
+
+        let output = Command::new(exe())
+            .args(["fetch", &format!("dir:{}", src.display()), out.to_str().unwrap()])
+            .output()
+            .expect("spawn fetch");
+        assert!(
+            !output.status.success(),
+            "fetch must refuse the {tag} escape (rel={rel:?})"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("path refused"),
+            "{tag}: the refusal must name the path gate: {stderr}"
+        );
+        assert!(
+            !victim.exists(),
+            "{tag}: nothing may be written outside out: {}",
+            victim.display()
+        );
+        assert_eq!(
+            fs::read_dir(&out).unwrap().count(),
+            0,
+            "{tag}: the out directory must stay empty"
+        );
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&out).ok();
+        fs::remove_dir_all(&victim_dir).ok();
+    }
+}
+
+/// M-3: a SHA256SUMS line pointing outside the pack is refused before any
+/// file is opened/hashed (the old shape compared sets and could join a
+/// traversal path into `sha256_file`).
+#[test]
+fn verify_refuses_sums_path_outside_the_pack() {
+    let d = tempdir("sums_escape");
+    fs::write(d.join("a.txt"), b"hello").unwrap();
+    fs::write(
+        d.join("SHA256SUMS"),
+        format!("{}  ../outside.txt\n", "0".repeat(64)),
+    )
+    .unwrap();
+    let output = Command::new(exe())
+        .args(["verify", d.to_str().unwrap()])
+        .output()
+        .expect("spawn verify");
+    assert!(!output.status.success(), "verify must refuse an escaping sums line");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("SHA256SUMS path refused"),
+        "the refusal must name the sums path gate: {stderr}"
+    );
+    fs::remove_dir_all(&d).ok();
+}

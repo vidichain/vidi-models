@@ -85,6 +85,47 @@ fn dir_of(args: &[String], i: usize) -> PathBuf {
     }
 }
 
+/// A path taken from release metadata (chunks.json / SHA256SUMS) is only
+/// trusted after it proves it is a plain relative path: no empty/control
+/// bytes, no backslash or request-target characters, no absolute or rooted
+/// form, and no `.`/`..`/prefix components. Every join with such a `rel`
+/// goes through this gate FIRST (34zA2 M-1/M-3). Fetch used to join an
+/// unvalidated `path` into the output directory — `../../x` and absolute
+/// paths wrote outside it before verification ran.
+fn safe_rel(rel: &str) -> Result<(), String> {
+    if rel.is_empty() {
+        return Err("path is empty".into());
+    }
+    if rel.bytes().any(|b| {
+        b < 0x20 || b == 0x7f || b == b'\\' || b == b'?' || b == b'#' || b == b' '
+    }) {
+        return Err(format!(
+            "path {rel:?} contains a control, separator, or request-target character"
+        ));
+    }
+    if Path::new(rel).is_absolute() {
+        return Err(format!("path {rel:?} is absolute"));
+    }
+    // Raw segment check: Path::components() silently normalizes `.` away
+    // (`a/./b` would pass), so the metadata face is judged as written.
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(format!(
+                "path {rel:?} contains an empty or dot component"
+            ));
+        }
+    }
+    use std::path::Component;
+    for c in Path::new(rel).components() {
+        if !matches!(c, Component::Normal(_)) {
+            return Err(format!(
+                "path {rel:?} contains a non-normal component (.. / . / root / prefix)"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Recursively collect regular files under `dir`, relative forward-slash
 /// paths, sorted; metadata files excluded.
 fn collect(dir: &Path) -> std::io::Result<Vec<String>> {
@@ -208,7 +249,14 @@ fn cmd_verify(dir: PathBuf) {
             let (h, p) = l
                 .split_once("  ")
                 .unwrap_or_else(|| die(&format!("bad SHA256SUMS line: {l}")));
-            (p.trim().to_string(), h.to_string())
+            let p = p.trim();
+            // 34zA2 M-3: a listed path may not point outside the pack; the
+            // old shape compared strings first and hashed through
+            // `dir.join(p)` — validate before any read.
+            if let Err(e) = safe_rel(p) {
+                die(&format!("SHA256SUMS path refused: {e}"));
+            }
+            (p.to_string(), h.to_string())
         })
         .collect();
     // set equality between listed paths and on-disk files — and duplicate
@@ -524,6 +572,10 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
     };
 
     fs::create_dir_all(&out).unwrap_or_else(|e| die(&format!("out dir: {e}")));
+    // 34zA2 M-1: every write below is boundary-checked against this
+    // canonical root — metadata paths may not leave it lexically or via a
+    // pre-planted symlink.
+    let out_c = fs::canonicalize(&out).unwrap_or_else(|e| die(&format!("out dir: {e}")));
     let chunks_raw = match &src {
         Src::Dir(d) => {
             fs::read(d.join(CHUNKS_FILE)).unwrap_or_else(|e| die(&format!("chunks.json: {e}")))
@@ -551,6 +603,11 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
         let rel = f["path"]
             .as_str()
             .unwrap_or_else(|| die("chunk entry without path"));
+        // 34zA2 M-1: refuse traversal/absolute paths BEFORE any join,
+        // directory creation, write or rename.
+        if let Err(e) = safe_rel(rel) {
+            die(&format!("chunks.json path refused: {e}"));
+        }
         let bytes = f["bytes"]
             .as_u64()
             .unwrap_or_else(|| die(&format!("{rel}: no bytes")));
@@ -560,6 +617,11 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
         let tmp = out.join(format!("{rel}.tmp"));
         if let Some(parent) = tmp.parent() {
             fs::create_dir_all(parent).unwrap_or_else(|e| die(&format!("{rel}: {e}")));
+            let pc =
+                fs::canonicalize(parent).unwrap_or_else(|e| die(&format!("{rel}: {e}")));
+            if !pc.starts_with(&out_c) {
+                die(&format!("{rel}: path escapes the output directory"));
+            }
         }
         {
             let mut t = if tmp.exists() {
@@ -580,6 +642,13 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
                 t.set_len(bytes)
                     .unwrap_or_else(|e| die(&format!("{rel}: {e}")));
             }
+        }
+        // 34zA2 M-1: a pre-planted symlink at the .tmp name must not let the
+        // partial write land outside the output directory.
+        let tmp_c =
+            fs::canonicalize(&tmp).unwrap_or_else(|e| die(&format!("{rel}: {e}")));
+        if !tmp_c.starts_with(&out_c) {
+            die(&format!("{rel}: partial file escapes the output directory"));
         }
         for c in f["chunks"]
             .as_array()
@@ -944,5 +1013,34 @@ mod tests {
         let files = collect(&d).unwrap();
         assert_eq!(files, vec!["weights.bin"]);
         fs::remove_dir_all(&d).ok();
+    }
+
+    /// 34zA2 M-1/M-3: release-metadata paths are relative and normal, or
+    /// refused. Both published traversal variants (relative `..`, absolute)
+    /// and the request-target/Windows-separator smuggles are pinned here.
+    #[test]
+    fn safe_rel_refuses_every_escape_shape() {
+        for rel in [
+            "", ".", "..", "a/../b", "../victim/pwned.txt", "a/./b",
+            "/abs/path", "a\\b", "a b", "a?b", "a#b",
+            "a\nb", "a\rb", "a\tb", "\u{7f}",
+        ] {
+            assert!(safe_rel(rel).is_err(), "must refuse {rel:?}");
+        }
+        // Windows prefix shapes are only meaningful on Windows hosts
+        // (on Unix "C:/x" is an ordinary relative name).
+        if cfg!(windows) {
+            for rel in ["C:/abs/win", "C:rel", "\\\\server\\share\\x"] {
+                assert!(safe_rel(rel).is_err(), "must refuse {rel:?}");
+            }
+        }
+        for rel in [
+            "ids.i64.bin",
+            "expected/pack/a.w8.bin",
+            "expected/gains/g.bin",
+            "manifest.json",
+        ] {
+            assert!(safe_rel(rel).is_ok(), "must accept {rel:?}");
+        }
     }
 }
