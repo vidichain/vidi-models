@@ -3,8 +3,8 @@
 // Licensed under the Apache License, Version 2.0 — see the LICENSE file
 // shipped alongside this crate. You may not use this file except in
 // compliance with the License.
-//! 34zP77 — manifest pin tests: the 052cbca lesson (pack order pin must
-//! equal disk order) institutionalized as executable red lines.
+//! Manifest pin tests: the pack-order-pin-must-equal-disk-order lesson
+//! institutionalized as executable red lines.
 //!
 //! The incident class: a dual-order face (manifest order vs file order on
 //! disk) that silently diverges misaligns EVERY downstream consumer — the
@@ -152,7 +152,7 @@ fn pack_order_integrity_and_no_duplicates_hold() {
     assert_eq!(disk.len(), 5, "the tree has 5 hashable files");
 
     // PIN 1 — ORDER: disk walk == sums line order == manifest entry order,
-    // element-wise. This is the 052cbca red line itself.
+    // element-wise. This is the pack-order red line itself.
     let sums = sums_lines(&dir);
     let sums_paths: Vec<&str> = sums.iter().map(|(p, _)| p.as_str()).collect();
     assert_eq!(
@@ -293,7 +293,7 @@ fn verify_refuses_tamper_missing_and_unlisted() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// PIN 5 — the 052cbca detection face: ANY post-pack edit to SHA256SUMS
+/// PIN 5 — the misalignment detection face: ANY post-pack edit to SHA256SUMS
 /// (duplicate line, reordered lines, edited digest) breaks sha256(sums) and
 /// is detectable offline against the manifest's anchor field — the pack can
 /// never silently pass a misalignment through the anchored face.
@@ -304,7 +304,7 @@ fn sums_edits_are_detectable_through_the_anchor_digest() {
     assert_eq!(code, 0, "pack failed: {err}");
     let anchor = manifest(&dir)["sha256sums_sha256"].as_str().expect("anchor").to_string();
 
-    // duplicate a line — the 052cbca misalignment shape
+    // duplicate a line — the order-misalignment shape
     let sums = fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
     let first_line = sums.lines().next().expect("non-empty sums").to_string();
     fs::write(dir.join("SHA256SUMS"), format!("{sums}{first_line}\n")).unwrap();

@@ -4,7 +4,7 @@ Copyright 2026 The VIDI Project Authors
 This product includes software developed by third parties, as noted below.
 
 ================================================================================
-NumPy — `vidi-kernels/crates/pow2-pcg64`
+NumPy — the `pow2-pcg64` crate of the vidi-kernels repository
 ================================================================================
 
 The `pow2-pcg64` crate is a bit-exact Rust port of NumPy's PCG64 bit generator

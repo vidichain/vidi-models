@@ -3,10 +3,10 @@
 // Licensed under the Apache License, Version 2.0 — see the LICENSE file
 // shipped alongside this crate. You may not use this file except in
 // compliance with the License.
-//! 34zA2 单17 regressions: the models anchor face (M-2), the eval tensor
-//! cap/checked arithmetic (M-4) and the pre-open .tmp symlink refusal (M-6).
+//! Regression pins: the models anchor face, the eval tensor
+//! cap/checked arithmetic, and the pre-open .tmp symlink refusal.
 //!
-//! M-2: verify/fetch only prove self-consistency; the SHA256SUMS digest is
+//! Anchor face: verify/fetch only prove self-consistency; the SHA256SUMS digest is
 //! checked against an anchor obtained OUTSIDE the fetch channel
 //! (`--anchor`/VIDI_MODELS_ANCHOR or a node answer). Without one the output
 //! says UNANCHORED explicitly and never claims a chain-verified receipt.
@@ -14,10 +14,10 @@
 //! unreachable node degrading loudly, and a scripted node serving
 //! correct/wrong/absent `models_anchor`.
 //!
-//! M-4: a hostile manifest `count` dies typed before any allocation
+//! Eval cap: a hostile manifest `count` dies typed before any allocation
 //! (overflow, cap, file-window, shape/count mismatch).
 //!
-//! M-6: a pre-planted symlink at `<out>/<rel>.tmp` is refused BEFORE any
+//! Symlink refusal: a pre-planted symlink at `<out>/<rel>.tmp` is refused BEFORE any
 //! create/truncate — the external target is never touched.
 //!
 //! Every process spawned is this crate's own binary; scripted nodes are
@@ -44,7 +44,7 @@ fn run_bin(args: &[&str]) -> (i32, String, String) {
 
 fn tempdir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(
-        "p17models-{}-{}-{}",
+        "vidi_models_caps_{}-{}-{}",
         std::process::id(),
         tag,
         std::time::SystemTime::now()
@@ -116,7 +116,7 @@ fn scripted_status_node(answer: serde_json::Value) -> String {
     addr
 }
 
-// ---------------- M-2: the anchor face ----------------
+// ---------------- the anchor face ----------------
 
 #[test]
 fn verify_without_an_anchor_says_unanchored() {
@@ -239,7 +239,7 @@ fn fetch_carries_the_anchor_disposition() {
     );
 }
 
-// ---------------- M-4: eval tensor cap ----------------
+// ---------------- eval tensor cap ----------------
 
 fn eval_manifest(d: &Path, count: serde_json::Value, shape: serde_json::Value) {
     let man = serde_json::json!({
@@ -308,7 +308,7 @@ fn eval_tensor_count_is_capped_and_checked() {
     );
 }
 
-// ---------------- M-6: pre-planted .tmp symlink ----------------
+// ---------------- pre-planted .tmp symlink ----------------
 
 #[cfg(windows)]
 fn plant_symlink(link: &Path, target: &Path) -> std::io::Result<()> {
@@ -321,9 +321,9 @@ fn plant_symlink(link: &Path, target: &Path) -> std::io::Result<()> {
 
 #[test]
 fn fetch_refuses_a_pre_planted_symlink_before_any_write() {
-    let src = manual_source("m6", "a.bin", b"four");
-    let out = tempdir("m6-out");
-    let external = tempdir("m6-ext").join("victim.bin");
+    let src = manual_source("sym", "a.bin", b"four");
+    let out = tempdir("sym-out");
+    let external = tempdir("sym-ext").join("victim.bin");
     fs::write(&external, b"DO-NOT-TOUCH").unwrap();
     let link = out.join("a.bin.tmp");
     if plant_symlink(&link, &external).is_err() {
@@ -349,5 +349,5 @@ fn fetch_refuses_a_pre_planted_symlink_before_any_write() {
         !out.join("a.bin").exists(),
         "no fetched file was renamed into place"
     );
-    println!("==== 单17 REPORT [m6-symlink] external target untouched, typed refusal ====");
+    println!("==== REPORT [symlink-refusal] external target untouched, typed refusal ====");
 }

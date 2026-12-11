@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 — see the LICENSE file
 // shipped alongside this crate.
 
-//! 34zP79 — `vidi-models verify` must refuse tampered sum faces loudly:
+//! `vidi-models verify` must refuse tampered sum faces loudly:
 //! a duplicated SHA256SUMS line (the pack was hand-edited or a pack step
 //! ran twice) and a sums digest that disagrees with the release manifest
 //! are both typed exit-1 banners, never a silent "matches release".
@@ -15,7 +15,7 @@ use std::process::Command;
 
 fn tempdir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(
-        "p79models-{}-{}",
+        "vidi_models_dup_{}-{}",
         tag,
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -89,7 +89,7 @@ fn clean_pack_verifies_clean() {
 
 /// A duplicated SHA256SUMS line is a typed exit-1 refusal — before the fix
 /// the BTreeSet dedup made repeats invisible and verify still printed
-/// "matches release" (34zP77 finding).
+/// "matches release".
 #[test]
 fn duplicate_sums_line_refused() {
     let dir = tempdir("dup");
@@ -148,7 +148,7 @@ fn sums_digest_crosscheck_faces() {
 
     // face 3: a MALFORMED manifest is a typed parse rejection — the strict
     // parser refuses to bless a dir whose manifest is not valid JSON
-    // (34zP79 rerun: this face IS the correct behavior; pin it explicitly).
+    // (rerun finding: this face IS the correct behavior; pin it explicitly).
     std::fs::write(&manifest_path, "{ not json at all").unwrap();
     let (status, _stdout, stderr) = run_verify(&dir);
     assert!(!status.success(), "malformed manifest must fail the verify");

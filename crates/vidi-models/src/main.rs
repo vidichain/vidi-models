@@ -21,7 +21,7 @@
 //! anchoring (planned); the published `SHA256SUMS` already lets anyone
 //! prove a downloaded pack is the pack that was released.
 //!
-//! dist/fetch (2026-11-18, D5 fleet lane): the mining runtime reads only the
+//! dist/fetch (2026-11-18): the mining runtime reads only the
 //! pre-quantized tensors (expected/pack/*.w8.bin + *.s.bin), the gains and the
 //! manifest — the raw float32 weights and the oracle outputs (expected/logits.bin)
 //! are build/verification material and dominate the pack size (~39GB vs ~8GB
@@ -50,7 +50,7 @@ const CHUNKS_FILE: &str = "chunks.json";
 const CHUNK: usize = 1024 * 1024;
 /// Distribution chunk size (64MiB); drills override with `--chunk`.
 const DIST_CHUNK: u64 = 64 * 1024 * 1024;
-/// 34zA2 M-4: per-tensor allocation cap for the eval loader (4 GiB — above
+/// Per-tensor allocation cap for the eval loader (4 GiB — above
 /// the largest real float32 tensor of the 14B pack, far below a hostile
 /// manifest's arbitrary count).
 const MAX_TENSOR_BYTES: u64 = 1 << 32;
@@ -98,7 +98,7 @@ fn dir_of(args: &[String], i: usize) -> PathBuf {
 /// trusted after it proves it is a plain relative path: no empty/control
 /// bytes, no backslash or request-target characters, no absolute or rooted
 /// form, and no `.`/`..`/prefix components. Every join with such a `rel`
-/// goes through this gate FIRST (34zA2 M-1/M-3). Fetch used to join an
+/// goes through this gate FIRST. Fetch used to join an
 /// unvalidated `path` into the output directory — `../../x` and absolute
 /// paths wrote outside it before verification ran.
 fn safe_rel(rel: &str) -> Result<(), String> {
@@ -244,7 +244,7 @@ fn pack_dir(dir: PathBuf, manifest_name: &str) {
     );
 }
 
-/// 34zA2 M-2: the expected-anchor face for fetch/verify. The local checks
+/// The expected-anchor face for fetch/verify. The local checks
 /// prove only SELF-CONSISTENCY — chunks.json, the files and SHA256SUMS all
 /// arrive from the same channel, so a malicious or hijacked source can
 /// rewrite all three coherently and pass. Checking the SHA256SUMS digest
@@ -391,7 +391,7 @@ fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
                 .split_once("  ")
                 .unwrap_or_else(|| die(&format!("bad SHA256SUMS line: {l}")));
             let p = p.trim();
-            // 34zA2 M-3: a listed path may not point outside the pack; the
+            // A listed path may not point outside the pack; the
             // old shape compared strings first and hashed through
             // `dir.join(p)` — validate before any read.
             if let Err(e) = safe_rel(p) {
@@ -404,7 +404,7 @@ fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
     // SHA256SUMS lines are refused outright: a repeated path means the sums
     // file was hand-edited or a pack step ran twice, and the anchor digest
     // covers the raw bytes, so silence here would bless a file whose bytes
-    // nobody pinned (34zP79; found by 34zP77).
+    // nobody pinned.
     let listed_set: std::collections::BTreeSet<&str> =
         listed.iter().map(|(p, _)| p.as_str()).collect();
     let disk_set: std::collections::BTreeSet<&str> = files.iter().map(String::as_str).collect();
@@ -442,7 +442,7 @@ fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
     }
     let sums_ok = sha256_bytes(sums.as_bytes());
     // cross-check the sums digest against the release manifest when one is
-    // present (the pack face pins sha256sums_sha256 there — 34zP79). A
+    // present (the pack face pins sha256sums_sha256 there). A
     // manifest-less dir has nothing to cross against; the digest still prints.
     let manifest_path = dir.join(MANIFEST_FILE);
     if manifest_path.is_file() {
@@ -463,7 +463,7 @@ fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
     if bad != 0 {
         die(&format!("verify FAILED: {bad} problem(s), {ok} file(s) ok"));
     }
-    // 34zA2 M-2: self-consistency is proven above; authenticity needs an
+    // Self-consistency is proven above; authenticity needs an
     // anchor from OUTSIDE the fetch channel. No anchor → the success line
     // says UNANCHORED explicitly (never a bare "verified").
     let disposition = match anchor {
@@ -495,7 +495,7 @@ fn cmd_anchor(dir: PathBuf) {
 }
 
 // ---------------------------------------------------------------------------
-// D5 fleet lane: runtime-closure dist + chunked resumable fetch
+// Runtime-closure dist + chunked resumable fetch
 // ---------------------------------------------------------------------------
 
 /// Runtime closure of a mining pack: exactly the files the miner reads
@@ -728,7 +728,7 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
     };
 
     fs::create_dir_all(&out).unwrap_or_else(|e| die(&format!("out dir: {e}")));
-    // 34zA2 M-1: every write below is boundary-checked against this
+    // Every write below is boundary-checked against this
     // canonical root — metadata paths may not leave it lexically or via a
     // pre-planted symlink.
     let out_c = fs::canonicalize(&out).unwrap_or_else(|e| die(&format!("out dir: {e}")));
@@ -759,7 +759,7 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
         let rel = f["path"]
             .as_str()
             .unwrap_or_else(|| die("chunk entry without path"));
-        // 34zA2 M-1: refuse traversal/absolute paths BEFORE any join,
+        // Refuse traversal/absolute paths BEFORE any join,
         // directory creation, write or rename.
         if let Err(e) = safe_rel(rel) {
             die(&format!("chunks.json path refused: {e}"));
@@ -779,7 +779,7 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
                 die(&format!("{rel}: path escapes the output directory"));
             }
         }
-        // 34zA2 M-6: resolve the .tmp name BEFORE opening it. A pre-planted
+        // Resolve the .tmp name BEFORE opening it. A pre-planted
         // symlink at the .tmp name (even a DANGLING one — open would create
         // its target) must be refused before File::create / append / set_len
         // can touch anything: the old order created + truncated an external
@@ -874,7 +874,7 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
         };
         fs::write(out.join(m), &data).unwrap_or_else(|e| die(&format!("{m}: {e}")));
     }
-    // 34zA2 M-2: the metadata chain above is only as trustworthy as its
+    // The metadata chain above is only as trustworthy as its
     // channel; the anchor check is what makes the result authentic.
     let anchor = resolve_anchor(&parse_anchor_args(&args[3..]));
     verify_dir(out.clone(), &anchor);
@@ -895,15 +895,15 @@ fn die(msg: &str) -> ! {
 }
 
 // ---------------------------------------------------------------------------
-// 34z-70 (Q1b): the eval runner. Loads a chain-native pack with the CPU
+// The eval runner. Loads a chain-native pack with the CPU
 // reference engine, runs a forward per seed line, derives each example's
 // logits digest with the ONE kernels-ref implementation, and folds them into a
 // result digest (N in the preimage, dataset line order). The result digest is
-// what an `eval.run` acta receipt binds; signing is the existing `vidi-acta`
-// CLI step over the digests printed here.
+// what an `eval.run` acta receipt binds; signing is a companion tooling CLI
+// step over the digests printed here.
 // ---------------------------------------------------------------------------
 
-/// Decode 64 hex chars into 32 bytes. M-5: every malformed shape is a typed
+/// Decode 64 hex chars into 32 bytes. Every malformed shape is a typed
 /// Err — the old `to_digit(16).unwrap_or(0)` silently turned a non-hex
 /// character into a zero byte, so a corrupted digest could bind a wrong
 /// result while looking fine.
@@ -935,7 +935,7 @@ fn hexs32(b: &[u8; 32]) -> String {
 }
 
 /// v1 dataset line type = a seed: 64 lowercase hex, or a decimal u64
-/// (LE-padded into 32 bytes). (S8 tokenizer not landed; text datasets deferred.)
+/// (LE-padded into 32 bytes). (Tokenizer support not landed; text datasets deferred.)
 fn parse_seed_line(l: &str) -> [u8; 32] {
     if l.len() == 64 && l.bytes().all(|c| c.is_ascii_hexdigit()) {
         hex32(l).unwrap_or_else(|e| die(&e))
@@ -996,7 +996,7 @@ fn cmd_eval(args: &[String]) {
             .unwrap_or_else(|e| die(&format!("weights metadata: {e}")));
         for (name, ent) in index.iter() {
             let off = ent["offset"].as_u64().unwrap_or(0);
-            // 34zA2 M-4: count is a u64 all the way; `count * 4` and the
+            // Count is a u64 all the way; `count * 4` and the
             // allocation are checked against a hard cap AND the weights
             // file's own length — the old `count as usize` + unchecked `* 4`
             // overflowed (debug panic / release wrap) and allocated without
@@ -1071,7 +1071,7 @@ fn cmd_eval(args: &[String]) {
         .map(|v| v.as_i64().unwrap_or(0))
         .collect();
     let hexs = man["sqrt_hd_bits"].as_str().unwrap_or_else(|| die("manifest sqrt_hd_bits"));
-    // fail-closed decode (34zP116 ruling): the string must be even-length
+    // fail-closed decode: the string must be even-length
     // ASCII hex — the old decode sliced the STRING by bytes, so a multibyte
     // value panicked on a non-char-boundary (found by the hostile corpus).
     // The charset/length check runs BEFORE any slicing: hostile shapes die
@@ -1089,6 +1089,22 @@ fn cmd_eval(args: &[String]) {
         .collect();
     let sqrt_hd_bits =
         u64::from_le_bytes(hd_bytes.try_into().unwrap_or_else(|_| die("sqrt_hd_bits length")));
+    // ---- gate the dataset BEFORE any engine construction: a hostile seed
+    // line dies typed, before any forward pass (typed-never-panics; the
+    // engine constructor refuses degenerate dims outright).
+    let text = fs::read_to_string(&dataset).unwrap_or_else(|e| die(&format!("dataset: {e}")));
+    let mut seeds: Vec<[u8; 32]> = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        seeds.push(parse_seed_line(l));
+    }
+    if seeds.is_empty() {
+        die("eval dataset has no seed lines");
+    }
+
     let pack = vidi_kernels_ref::pack::Pack::build(&raw2d, &gains_raw, tied, &freqs, sqrt_hd_bits, true)
         .unwrap_or_else(|e| die(&e));
     drop(raw2d);
@@ -1106,25 +1122,32 @@ fn cmd_eval(args: &[String]) {
         inter: cfg["inter"].as_u64().unwrap_or(0) as usize,
     };
     let vocab = dims.vocab;
+    // the engine constructor asserts degenerate dims and an odd hd — hostile
+    // config shapes die typed here instead of panicking inside the engine
+    if dims.h == 0
+        || dims.l == 0
+        || dims.nh == 0
+        || dims.kvh == 0
+        || dims.hd == 0
+        || dims.rep == 0
+        || dims.vocab == 0
+        || dims.inter == 0
+    {
+        die("eval config: every dim must be non-zero (manifest config missing or degenerate)");
+    }
+    if dims.hd % 2 != 0 {
+        die(&format!(
+            "eval config: hd must be even (rope half), got {}",
+            dims.hd
+        ));
+    }
     let engine = vidi_kernels_ref::engine::Engine::new(&pack, dims);
 
     // ---- run each seed line
-    let text = fs::read_to_string(&dataset).unwrap_or_else(|e| die(&format!("dataset: {e}")));
-    let mut seeds: Vec<[u8; 32]> = Vec::new();
-    for line in text.lines() {
-        let l = line.trim();
-        if l.is_empty() || l.starts_with('#') {
-            continue;
-        }
-        seeds.push(parse_seed_line(l));
-    }
-    if seeds.is_empty() {
-        die("eval dataset has no seed lines");
-    }
     let mut per: Vec<([u8; 32], String)> = Vec::new();
     for seed in &seeds {
         let ids = pow2_pcg64::prompt_from_seed(seed, vocab as u64, 384);
-        let (_tape, logits) = engine.forward(&ids);
+        let (_tape, logits) = engine.forward(&ids).unwrap_or_else(|e| die(&e));
         let n = ids.len();
         let ld = vidi_kernels_ref::digest::logits_digest(&logits, n, vocab);
         per.push((*seed, ld));
@@ -1192,9 +1215,10 @@ fn cmd_eval(args: &[String]) {
     }
     print!("{body}");
     eprintln!(
-        "(eval.run receipt = `vidi-acta sign-v2 <key> --domain … --action eval.run \
+        "(eval.run receipt: sign these digests with the companion tooling CLI — \
+         sign-v2 <key> --domain … --action eval.run \
          --object dataset:sha256:{dataset_digest} --ref model|model|-|{model_anchor} \
-         --ref config|config|-|{config_digest} --ref result|result|-|{result}`)"
+         --ref config|config|-|{config_digest} --ref result|result|-|{result})"
     );
 }
 
@@ -1253,7 +1277,7 @@ mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
-    /// 34zA2 M-1/M-3: release-metadata paths are relative and normal, or
+    /// Release-metadata paths are relative and normal, or
     /// refused. Both published traversal variants (relative `..`, absolute)
     /// and the request-target/Windows-separator smuggles are pinned here.
     #[test]
@@ -1282,7 +1306,7 @@ mod tests {
         }
     }
 
-    /// 34zA2 M-5: hex32 is typed on every malformed shape — a non-hex byte
+    /// Hex32 is typed on every malformed shape — a non-hex byte
     /// is a named error, never a silently zeroed byte of the digest.
     #[test]
     fn hex32_refuses_malformed_hex_instead_of_zeroing() {

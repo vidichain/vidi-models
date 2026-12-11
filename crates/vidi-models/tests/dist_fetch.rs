@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 — see the LICENSE file
 // shipped alongside this crate. You may not use this file except in
 // compliance with the License.
-//! D5 dist/fetch drills: runtime-closure distribution + kill-safe resume.
+//! dist/fetch drills: runtime-closure distribution + kill-safe resume.
 //!
 //! - closure: decoys (raw float32 weights, oracle logits) must be excluded;
 //!   required tensor sets must be present; SHA256SUMS + chunks.json consistent.
@@ -218,8 +218,8 @@ fn walk_tmps(dir: &std::path::Path) -> Vec<PathBuf> {
 /// Closes every connection GRACEFULLY: half-close the write side, then drain
 /// reads to EOF before dropping — dropping a socket with unread data in
 /// flight sends RST on Windows, which can kill the client's `read_to_end`
-/// mid-response (os error 10054). Three parallel fetch tests made this flake
-/// (batch 34i M3 gate find); the graceful close is the root fix, not a retry.
+/// mid-response (os error 10054). Three parallel fetch tests made this flake;
+/// the graceful close is the root fix, not a retry.
 fn serve_dir(dir: PathBuf) -> (String, std::thread::JoinHandle<()>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap().to_string();
@@ -330,9 +330,9 @@ fn fetch_over_http_passes_verify() {
     fs::remove_dir_all(&out).ok();
 }
 
-// ---------------- 34zA2 M-1 / M-3: metadata paths may not escape ----------------
+// ---------------- metadata paths may not escape ----------------
 
-/// M-1: a chunks.json path that leaves the output directory is refused
+/// A chunks.json path that leaves the output directory is refused
 /// BEFORE any directory creation, write or rename. Both published variants
 /// are pinned: relative `..` and an absolute path (PathBuf::join discards
 /// the base for the latter).
@@ -387,7 +387,7 @@ fn fetch_refuses_path_escape_before_any_write() {
     }
 }
 
-/// M-3: a SHA256SUMS line pointing outside the pack is refused before any
+/// A SHA256SUMS line pointing outside the pack is refused before any
 /// file is opened/hashed (the old shape compared sets and could join a
 /// traversal path into `sha256_file`).
 #[test]

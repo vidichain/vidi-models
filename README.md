@@ -6,6 +6,32 @@ they downloaded is the pack that was released. Weights are **never committed
 to git**; they ship as release artifacts with a published `SHA256SUMS`, and
 on-chain anchoring of the digest is planned.
 
+## Getting the weights and artifacts
+
+Weight packs are large multi-gigabyte artifacts and are **never committed to
+git**. They ship as release artifacts (GitHub Releases) together with their
+`SHA256SUMS` and `manifest.json`; this repository contains only the tool that
+makes those artifacts verifiable — it does not host the weights itself.
+
+To consume a release:
+
+1. download the pack and its `SHA256SUMS` / `manifest.json` from the same
+   release;
+2. unpack the pack into a directory;
+3. run `vidi-models verify <dir> --anchor <digest>`, where the anchor digest
+   comes from OUTSIDE the download channel (e.g. read from the chain or an
+   explorer once on-chain anchoring ships — see Anchor discipline below);
+4. a run without an anchor still checks the local integrity but prints
+   `UNANCHORED — self-consistent only`; it never claims a chain-verified
+   receipt.
+
+`vidi-models fetch <spec> <out>` combines the download and the check in one
+step: it pulls the pack over chunked resumable transfer (`dir:<path>` or
+`http://host[:port]/base/`) and closes with the same anchor-checked verify.
+The expected digest is carried by the `--anchor` flag or the
+`VIDI_MODELS_ANCHOR` env var. On-chain anchoring of the digest is planned:
+`vidi-models anchor <dir>` prints the value reserved for that record.
+
 ## Commands
 
 | command | what it does |
@@ -14,8 +40,8 @@ on-chain anchoring of the digest is planned.
 | `vidi-models verify <dir> [--anchor <64hex>] [--node <host:port>]` | recompute every hash and compare (exit 1 on missing/unlisted/mismatched files); the `SHA256SUMS` digest is checked against an anchor from outside the fetch channel, otherwise the output says UNANCHORED |
 | `vidi-models anchor <dir>` | print the `SHA256SUMS` digest — the value reserved for on-chain anchoring |
 | `vidi-models eval <pack> <dataset> [--config <c>] [--out <f>]` | run the pack's eval runner and emit a result digest as an acta receipt |
-| `vidi-models dist <src> <out>` | fleet lane: pack a runtime closure for distribution |
-| `vidi-models fetch <spec> <out> [--chunk <bytes>] [--anchor <64hex>] [--node <host:port>]` | fleet lane: fetch with chunked resumable transfer; the final verify carries the anchor disposition |
+| `vidi-models dist <src> <out>` | pack a runtime closure for distribution |
+| `vidi-models fetch <spec> <out> [--chunk <bytes>] [--anchor <64hex>] [--node <host:port>]` | fetch with chunked resumable transfer; the final verify carries the anchor disposition |
 
 ```sh
 vidi-models pack ./pack-0.6b-int8
@@ -44,7 +70,7 @@ vidi-models verify ./pack-0.6b-int8 --anchor <digest-from-the-chain-or-explorer>
 - Verification is three-way: per-file hashes, exact path-set equality
   (missing and unlisted files both fail), and the overall `SHA256SUMS`
   digest reserved for on-chain anchoring.
-- **Anchor discipline (M-2):** self-consistency is not authenticity —
+- **Anchor discipline:** self-consistency is not authenticity —
   `chunks.json`, the files and `SHA256SUMS` all arrive over the same
   (plaintext HTTP or local-dir) channel, so a malicious source can rewrite
   them coherently. `verify`/`fetch` therefore check the `SHA256SUMS` digest
@@ -63,15 +89,28 @@ vidi-models verify ./pack-0.6b-int8 --anchor <digest-from-the-chain-or-explorer>
   — the `--chunk` flag on `fetch` sets the same thing per run and must
   match the chunks.json table.
 
+## Building
+
+`cargo build --release` in a checkout of this repo. The eval runner depends
+on two crates from the sibling [vidi-kernels](https://github.com/vidichain/vidi-kernels)
+repository: `vidi-kernels-ref` (the CPU reference engine the eval runs on)
+and `pow2-pcg64` (the seed→prompt derivation). In the current source tree
+they resolve as local path dependencies next to this crate; the standalone
+published build resolves them from the published sibling crates instead
+(the release runbook owns that switch).
+
 ## Layout
 
 | path | contents |
 |---|---|
 | `crates/vidi-models/` | the `vidi-models` CLI |
 
-Companion repos: [`vidi-mine/`](../vidi-mine/) consumes the packs
-(`TN_PACK_DIR`), [`vidi-node/`](../vidi-node/) holds the chain the anchor
-will be recorded on.
+Companion repos: [vidi-mine](https://github.com/vidichain/vidi-mine) consumes
+the packs — its `TN_PACK_DIR` environment variable points at the pack
+directory (a directory this tool's `fetch`/`dist` commands produce; this
+tool's own env vars are `VIDI_MODELS_ANCHOR` and `VIDI_MODELS_CHUNK`, above);
+[vidi-node](https://github.com/vidichain/vidi-node) holds the chain the
+anchor will be recorded on.
 
 Testnet tokens have no value.
 
