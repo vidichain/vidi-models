@@ -11,16 +11,18 @@ on-chain anchoring of the digest is planned.
 | command | what it does |
 |---|---|
 | `vidi-models pack <dir>` | hash every file under `<dir>` and write `SHA256SUMS` + `manifest.json` |
-| `vidi-models verify <dir>` | recompute every hash and compare (exit 1 on missing/unlisted/mismatched files) |
+| `vidi-models verify <dir> [--anchor <64hex>] [--node <host:port>]` | recompute every hash and compare (exit 1 on missing/unlisted/mismatched files); the `SHA256SUMS` digest is checked against an anchor from outside the fetch channel, otherwise the output says UNANCHORED |
 | `vidi-models anchor <dir>` | print the `SHA256SUMS` digest — the value reserved for on-chain anchoring |
 | `vidi-models eval <pack> <dataset> [--config <c>] [--out <f>]` | run the pack's eval runner and emit a result digest as an acta receipt |
 | `vidi-models dist <src> <out>` | fleet lane: pack a runtime closure for distribution |
-| `vidi-models fetch <spec> <out> [--chunk <bytes>]` | fleet lane: fetch with chunked resumable transfer |
+| `vidi-models fetch <spec> <out> [--chunk <bytes>] [--anchor <64hex>] [--node <host:port>]` | fleet lane: fetch with chunked resumable transfer; the final verify carries the anchor disposition |
 
 ```sh
 vidi-models pack ./pack-0.6b-int8
 vidi-models anchor ./pack-0.6b-int8     # -> 9f2c…  the anchor value (anchoring planned)
-vidi-models verify ./pack-0.6b-int8     # -> verify OK: <n> files match; SHA256SUMS digest … matches release
+vidi-models verify ./pack-0.6b-int8     # -> verify OK (UNANCHORED — self-consistent only; …)
+vidi-models verify ./pack-0.6b-int8 --anchor <digest-from-the-chain-or-explorer>
+                                        # -> verify OK (anchored via explicit --anchor…)
 ```
 
 ## Exit codes
@@ -42,6 +44,20 @@ vidi-models verify ./pack-0.6b-int8     # -> verify OK: <n> files match; SHA256S
 - Verification is three-way: per-file hashes, exact path-set equality
   (missing and unlisted files both fail), and the overall `SHA256SUMS`
   digest reserved for on-chain anchoring.
+- **Anchor discipline (M-2):** self-consistency is not authenticity —
+  `chunks.json`, the files and `SHA256SUMS` all arrive over the same
+  (plaintext HTTP or local-dir) channel, so a malicious source can rewrite
+  them coherently. `verify`/`fetch` therefore check the `SHA256SUMS` digest
+  against an anchor obtained outside that channel: `--anchor <64hex>` (or
+  the `VIDI_MODELS_ANCHOR` env, e.g. a value read from the chain/explorer)
+  or `--node <host:port>` (querying the node's `status` answer for a
+  `models_anchor` field). A mismatch is `ANCHOR MISMATCH` and exit 1. With
+  no anchor obtainable the run still passes the local checks but prints
+  `UNANCHORED — self-consistent only; <reason>; no chain anchor was
+  checked` — it never claims a chain-verified receipt. The node face does
+  not yet serve `models_anchor`, so node mode currently reports UNANCHORED
+  with that reason; the explicit `--anchor` path is the working anchor
+  carrier today.
 - `VIDI_MODELS_CHUNK` overrides the dist chunk size (bytes; default 64 MiB;
   a malformed value falls back to the default)
   — the `--chunk` flag on `fetch` sets the same thing per run and must

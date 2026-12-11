@@ -50,12 +50,16 @@ const CHUNKS_FILE: &str = "chunks.json";
 const CHUNK: usize = 1024 * 1024;
 /// Distribution chunk size (64MiB); drills override with `--chunk`.
 const DIST_CHUNK: u64 = 64 * 1024 * 1024;
+/// 34zA2 M-4: per-tensor allocation cap for the eval loader (4 GiB — above
+/// the largest real float32 tensor of the 14B pack, far below a hostile
+/// manifest's arbitrary count).
+const MAX_TENSOR_BYTES: u64 = 1 << 32;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("pack") => cmd_pack(dir_of(&args, 1)),
-        Some("verify") => cmd_verify(dir_of(&args, 1)),
+        Some("verify") => cmd_verify(&args),
         Some("anchor") => cmd_anchor(dir_of(&args, 1)),
         Some("eval") => cmd_eval(&args[1..]),
         Some("dist") => cmd_dist(dir_of(&args, 1), dir_of(&args, 2)),
@@ -64,11 +68,16 @@ fn main() {
             eprintln!(
                 "usage: vidi-models <pack|verify|anchor> <dir>\n\
                  pack   write SHA256SUMS + manifest.json into <dir>\n\
-                 verify recompute and compare all hashes (exit 1 on any mismatch)\n\
+                 verify <dir> [--anchor <64hex>] [--node <host:port>]\n\
+                        recompute and compare all hashes; the SHA256SUMS digest is\n\
+                        checked against an anchor obtained outside the fetch channel\n\
+                        (--anchor or VIDI_MODELS_ANCHOR, or the node's answer); without\n\
+                        one the output says UNANCHORED (self-consistent only)\n\
                  anchor print the SHA256SUMS digest — the anchor value (on-chain anchoring planned)\n\
                  eval <pack> <dataset> [--config <c>] [--out <f>]\n\
                  dist <src> <out>\n\
-                 fetch <dir:<path>|http://host[:port]/base/> <out> [--chunk <bytes>]"
+                 fetch <dir:<path>|http://host[:port]/base/> <out> [--chunk <bytes>]\n\
+                       [--anchor <64hex>] [--node <host:port>]"
             );
             std::process::exit(2);
         }
@@ -235,7 +244,139 @@ fn pack_dir(dir: PathBuf, manifest_name: &str) {
     );
 }
 
-fn cmd_verify(dir: PathBuf) {
+/// 34zA2 M-2: the expected-anchor face for fetch/verify. The local checks
+/// prove only SELF-CONSISTENCY — chunks.json, the files and SHA256SUMS all
+/// arrive from the same channel, so a malicious or hijacked source can
+/// rewrite all three coherently and pass. Checking the SHA256SUMS digest
+/// against an anchor obtained OUTSIDE that channel (an explicit `--anchor`,
+/// `VIDI_MODELS_ANCHOR`, or the node's answer) turns self-consistency into
+/// authenticity. With no anchor obtainable the run still succeeds but MUST
+/// disclose the degraded state — it never claims a chain-verified receipt.
+enum AnchorState {
+    /// an expected digest was obtained from outside the fetch channel
+    Expected { digest: String, source: String },
+    /// no digest could be obtained; the run may proceed but says so
+    Unanchored { reason: String },
+}
+
+struct AnchorArgs {
+    explicit: Option<String>,
+    node: Option<String>,
+}
+
+fn parse_anchor_args(args: &[String]) -> AnchorArgs {
+    let mut a = AnchorArgs {
+        explicit: None,
+        node: None,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--anchor" => {
+                let v = args
+                    .get(i + 1)
+                    .unwrap_or_else(|| die("--anchor needs a 64-hex SHA256SUMS digest"));
+                a.explicit = Some(parse_anchor_hex(v));
+                i += 2;
+            }
+            "--node" => {
+                let v = args.get(i + 1).unwrap_or_else(|| die("--node needs host:port"));
+                a.node = Some(v.clone());
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    if a.explicit.is_none() {
+        if let Ok(v) = std::env::var("VIDI_MODELS_ANCHOR") {
+            if !v.is_empty() {
+                a.explicit = Some(parse_anchor_hex(&v));
+            }
+        }
+    }
+    a
+}
+
+fn parse_anchor_hex(s: &str) -> String {
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        die(&format!(
+            "--anchor: expected the 64-hex SHA256SUMS digest, got {} char(s)",
+            s.len()
+        ));
+    }
+    s.to_ascii_lowercase()
+}
+
+/// One newline-JSON RPC call to the node (read-only, bounded line).
+fn node_rpc(addr: &str, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpStream;
+    let s = TcpStream::connect(addr).map_err(|e| format!("connect {addr}: {e}"))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(8)))
+        .ok();
+    let mut w = s.try_clone().map_err(|e| format!("clone: {e}"))?;
+    w.write_all(req.to_string().as_bytes())
+        .map_err(|e| format!("send: {e}"))?;
+    w.write_all(b"\n").map_err(|e| format!("send: {e}"))?;
+    let r = BufReader::new(s);
+    let mut line = String::new();
+    r.take(2 * 1024 * 1024)
+        .read_line(&mut line)
+        .map_err(|e| format!("read: {e}"))?;
+    if line.is_empty() {
+        return Err("empty answer".into());
+    }
+    serde_json::from_str(line.trim()).map_err(|e| format!("json: {e}"))
+}
+
+fn resolve_anchor(a: &AnchorArgs) -> AnchorState {
+    if let Some(d) = &a.explicit {
+        return AnchorState::Expected {
+            digest: d.clone(),
+            source: "explicit --anchor/VIDI_MODELS_ANCHOR".into(),
+        };
+    }
+    match &a.node {
+        Some(node) => match node_rpc(node, &serde_json::json!({"status": null})) {
+            Err(e) => AnchorState::Unanchored {
+                reason: format!("node {node} unreachable ({e})"),
+            },
+            Ok(ans) => {
+                match ans
+                    .pointer("/status/models_anchor")
+                    .and_then(|v| v.as_str())
+                {
+                    Some(s) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                        AnchorState::Expected {
+                            digest: s.to_ascii_lowercase(),
+                            source: format!("node {node}"),
+                        }
+                    }
+                    Some(s) => AnchorState::Unanchored {
+                        reason: format!("node {node} served a malformed models_anchor ({s:?})"),
+                    },
+                    None => AnchorState::Unanchored {
+                        reason: format!(
+                            "node {node} serves no models manifest anchor (status.models_anchor \
+                             absent; on-chain anchoring is still planned on the node face)"
+                        ),
+                    },
+                }
+            }
+        },
+        None => AnchorState::Unanchored {
+            reason: "no --anchor or --node supplied".into(),
+        },
+    }
+}
+
+fn cmd_verify(args: &[String]) {
+    let dir = dir_of(args, 1);
+    let anchor = resolve_anchor(&parse_anchor_args(&args[2..]));
+    verify_dir(dir, &anchor);
+}
+
+fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
     let sums_path = dir.join(SUMS_FILE);
     if !sums_path.exists() {
         die("SHA256SUMS not found — run `pack` first");
@@ -319,14 +460,29 @@ fn cmd_verify(dir: PathBuf) {
             None => eprintln!("manifest has no sha256sums_sha256 field — cross-check skipped"),
         }
     }
-    if bad == 0 {
-        println!(
-            "verify OK: {ok} files match; SHA256SUMS digest {} matches release",
-            sums_ok
-        );
-    } else {
+    if bad != 0 {
         die(&format!("verify FAILED: {bad} problem(s), {ok} file(s) ok"));
     }
+    // 34zA2 M-2: self-consistency is proven above; authenticity needs an
+    // anchor from OUTSIDE the fetch channel. No anchor → the success line
+    // says UNANCHORED explicitly (never a bare "verified").
+    let disposition = match anchor {
+        AnchorState::Expected { digest, source } => {
+            if &sums_ok != digest {
+                die(&format!(
+                    "ANCHOR MISMATCH: local SHA256SUMS digest {sums_ok} != expected {digest} \
+                     ({source}) — the artifact is self-consistent but NOT the anchored release"
+                ));
+            }
+            format!("anchored via {source}: {digest}")
+        }
+        AnchorState::Unanchored { reason } => format!(
+            "UNANCHORED — self-consistent only; {reason}; no chain anchor was checked"
+        ),
+    };
+    println!(
+        "verify OK ({disposition}): {ok} files match; SHA256SUMS digest {sums_ok} matches release"
+    );
 }
 
 fn cmd_anchor(dir: PathBuf) {
@@ -623,6 +779,25 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
                 die(&format!("{rel}: path escapes the output directory"));
             }
         }
+        // 34zA2 M-6: resolve the .tmp name BEFORE opening it. A pre-planted
+        // symlink at the .tmp name (even a DANGLING one — open would create
+        // its target) must be refused before File::create / append / set_len
+        // can touch anything: the old order created + truncated an external
+        // file and only then canonicalized.
+        match fs::symlink_metadata(&tmp) {
+            Ok(md) if md.file_type().is_symlink() => die(&format!(
+                "{rel}: partial file is a pre-existing symlink — refused before any create/truncate"
+            )),
+            Ok(_) => {
+                let tmp_c =
+                    fs::canonicalize(&tmp).unwrap_or_else(|e| die(&format!("{rel}: {e}")));
+                if !tmp_c.starts_with(&out_c) {
+                    die(&format!("{rel}: partial file escapes the output directory"));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => die(&format!("{rel}: {e}")),
+        }
         {
             let mut t = if tmp.exists() {
                 File::options()
@@ -642,13 +817,6 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
                 t.set_len(bytes)
                     .unwrap_or_else(|e| die(&format!("{rel}: {e}")));
             }
-        }
-        // 34zA2 M-1: a pre-planted symlink at the .tmp name must not let the
-        // partial write land outside the output directory.
-        let tmp_c =
-            fs::canonicalize(&tmp).unwrap_or_else(|e| die(&format!("{rel}: {e}")));
-        if !tmp_c.starts_with(&out_c) {
-            die(&format!("{rel}: partial file escapes the output directory"));
         }
         for c in f["chunks"]
             .as_array()
@@ -706,9 +874,18 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
         };
         fs::write(out.join(m), &data).unwrap_or_else(|e| die(&format!("{m}: {e}")));
     }
-    cmd_verify(out.clone());
+    // 34zA2 M-2: the metadata chain above is only as trustworthy as its
+    // channel; the anchor check is what makes the result authentic.
+    let anchor = resolve_anchor(&parse_anchor_args(&args[3..]));
+    verify_dir(out.clone(), &anchor);
+    let disposition = match &anchor {
+        AnchorState::Expected { source, .. } => format!("anchored via {source}"),
+        AnchorState::Unanchored { reason } => {
+            format!("self-consistent only (UNANCHORED — {reason})")
+        }
+    };
     println!(
-        "fetch complete: {fetched} chunk(s) fetched, {skipped} resumed-skip; SHA256SUMS verified"
+        "fetch complete: {fetched} chunk(s) fetched, {skipped} resumed-skip; SHA256SUMS {disposition}"
     );
 }
 
@@ -726,15 +903,31 @@ fn die(msg: &str) -> ! {
 // CLI step over the digests printed here.
 // ---------------------------------------------------------------------------
 
-fn hex32(s: &str) -> [u8; 32] {
+/// Decode 64 hex chars into 32 bytes. M-5: every malformed shape is a typed
+/// Err — the old `to_digit(16).unwrap_or(0)` silently turned a non-hex
+/// character into a zero byte, so a corrupted digest could bind a wrong
+/// result while looking fine.
+fn hex32(s: &str) -> Result<[u8; 32], String> {
     let b = s.as_bytes();
+    if b.len() != 64 {
+        return Err(format!(
+            "hex32: expected 64 hex chars, got {} byte(s)",
+            b.len()
+        ));
+    }
     let mut out = [0u8; 32];
     for i in 0..32 {
-        let hi = (b[2 * i] as char).to_digit(16).unwrap_or(0) as u8;
-        let lo = (b[2 * i + 1] as char).to_digit(16).unwrap_or(0) as u8;
-        out[i] = (hi << 4) | lo;
+        let hi = (b[2 * i] as char)
+            .to_digit(16)
+            .ok_or_else(|| format!("hex32: non-hex byte {:#04x} at offset {}", b[2 * i], 2 * i))?;
+        let lo = (b[2 * i + 1] as char)
+            .to_digit(16)
+            .ok_or_else(|| {
+                format!("hex32: non-hex byte {:#04x} at offset {}", b[2 * i + 1], 2 * i + 1)
+            })?;
+        out[i] = ((hi << 4) | lo) as u8;
     }
-    out
+    Ok(out)
 }
 
 fn hexs32(b: &[u8; 32]) -> String {
@@ -745,7 +938,7 @@ fn hexs32(b: &[u8; 32]) -> String {
 /// (LE-padded into 32 bytes). (S8 tokenizer not landed; text datasets deferred.)
 fn parse_seed_line(l: &str) -> [u8; 32] {
     if l.len() == 64 && l.bytes().all(|c| c.is_ascii_hexdigit()) {
-        hex32(l)
+        hex32(l).unwrap_or_else(|e| die(&e))
     } else if let Ok(v) = l.parse::<u64>() {
         let mut s = [0u8; 32];
         s[..8].copy_from_slice(&v.to_le_bytes());
@@ -797,14 +990,59 @@ fn cmd_eval(args: &[String]) {
             .as_object()
             .unwrap_or_else(|| die("manifest weights.index"));
         let mut f = File::open(&wpath).unwrap_or_else(|e| die(&format!("open weights: {e}")));
+        let wlen = f
+            .metadata()
+            .map(|m| m.len())
+            .unwrap_or_else(|e| die(&format!("weights metadata: {e}")));
         for (name, ent) in index.iter() {
             let off = ent["offset"].as_u64().unwrap_or(0);
-            let count = ent["count"].as_u64().unwrap_or(0) as usize;
+            // 34zA2 M-4: count is a u64 all the way; `count * 4` and the
+            // allocation are checked against a hard cap AND the weights
+            // file's own length — the old `count as usize` + unchecked `* 4`
+            // overflowed (debug panic / release wrap) and allocated without
+            // any bound on a hostile manifest.
+            let count = ent["count"].as_u64().unwrap_or(0);
+            let nbytes = count
+                .checked_mul(4)
+                .unwrap_or_else(|| die(&format!("{name}: count {count} overflows count*4")));
+            if nbytes > MAX_TENSOR_BYTES {
+                die(&format!(
+                    "{name}: tensor byte size {nbytes} exceeds the {MAX_TENSOR_BYTES}-byte cap (count {count})"
+                ));
+            }
+            if off
+                .checked_add(nbytes)
+                .map_or(true, |end| end > wlen)
+            {
+                die(&format!(
+                    "{name}: tensor window {off}+{nbytes} exceeds the weights file ({wlen} bytes)"
+                ));
+            }
+            let nbytes = usize::try_from(nbytes)
+                .unwrap_or_else(|_| die(&format!("{name}: tensor size does not fit this platform")));
             let shape: Vec<usize> = ent["shape"]
                 .as_array()
-                .map(|a| a.iter().map(|v| v.as_u64().unwrap_or(0) as usize).collect())
+                .map(|a| {
+                    a.iter()
+                        .map(|v| {
+                            let n = v.as_u64().unwrap_or(0);
+                            usize::try_from(n).unwrap_or_else(|_| {
+                                die(&format!("{name}: shape entry {n} does not fit this platform"))
+                            })
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
-            let mut raw = vec![0u8; count * 4];
+            if shape.len() == 2 {
+                let area = (shape[0] as u64).checked_mul(shape[1] as u64);
+                if area != Some(count) {
+                    die(&format!(
+                        "{name}: shape {:?} does not match count {count}",
+                        shape
+                    ));
+                }
+            }
+            let mut raw = vec![0u8; nbytes];
             f.seek(SeekFrom::Start(off)).unwrap_or_else(|e| die(&format!("seek: {e}")));
             f.read_exact(&mut raw).unwrap_or_else(|e| die(&format!("read tensor: {e}")));
             let data: Vec<f64> = raw
@@ -900,7 +1138,7 @@ fn cmd_eval(args: &[String]) {
         h.update((per.len() as u64).to_le_bytes());
         for (seed, ld) in &per {
             h.update(seed);
-            h.update(hex32(ld));
+            h.update(hex32(ld).unwrap_or_else(|e| die(&format!("logits digest: {e}"))));
         }
         h.finalize().iter().map(|x| format!("{x:02x}")).collect::<String>()
     };
@@ -1042,5 +1280,25 @@ mod tests {
         ] {
             assert!(safe_rel(rel).is_ok(), "must accept {rel:?}");
         }
+    }
+
+    /// 34zA2 M-5: hex32 is typed on every malformed shape — a non-hex byte
+    /// is a named error, never a silently zeroed byte of the digest.
+    #[test]
+    fn hex32_refuses_malformed_hex_instead_of_zeroing() {
+        let ok = "ab".repeat(32);
+        let got = hex32(&ok).expect("well-formed hex decodes");
+        assert_eq!(got[0], 0xab);
+        assert_eq!(got[31], 0xab);
+        assert!(hex32(&"zz".repeat(32)).is_err(), "non-hex is typed");
+        assert!(hex32(&("ab".repeat(32) + "00")).is_err(), "65 chars is typed");
+        assert!(hex32("").is_err(), "empty is typed");
+        let mut bad = "00".repeat(32);
+        bad.replace_range(10..12, "0g");
+        let e = hex32(&bad).unwrap_err();
+        assert!(
+            e.contains("offset 11"),
+            "the error names the offending offset: {e}"
+        );
     }
 }
