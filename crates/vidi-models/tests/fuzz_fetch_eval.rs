@@ -93,7 +93,7 @@ fn fetch_spec_chunk_and_chunksjson_gates_die_typed() {
     // chunks.json content gates, each die by name, exit 1
     let cases: Vec<(&str, &str, &str)> = vec![
         ("parse", "{not json", "chunks.json parse:"),
-        ("nofiles", "{}", "chunks.json has no files array"),
+        ("nofiles", r#"{"chunk_size":100}"#, "chunks.json has no files array"),
         ("nopath", r#"{"chunk_size":100,"files":[{}]}"#, "chunk entry without path"),
         ("nobytes", r#"{"chunk_size":100,"files":[{"path":"a.bin"}]}"#, "a.bin: no bytes"),
         (
@@ -103,7 +103,7 @@ fn fetch_spec_chunk_and_chunksjson_gates_die_typed() {
         ),
         (
             "nochunks",
-            r#"{"chunk_size":100,"files":[{"path":"a.bin","bytes":4,"sha256":"x"}]}"#,
+            r#"{"chunk_size":100,"files":[{"path":"a.bin","bytes":4,"sha256":"abababababababababababababababababababababababababababababababab"}]}"#,
             "a.bin: no chunks",
         ),
     ];
@@ -115,20 +115,20 @@ fn fetch_spec_chunk_and_chunksjson_gates_die_typed() {
         assert!(err.contains(needle), "case {tag}: wanted {needle:?} in {err}");
     }
 
-    // junk chunk FIELDS (off/len/sha256 with wrong types) fall back to the
-    // silent defaults (0/0/"") — and the hash-driven gate turns that into a
-    // loud corrupt-in-transit death, never a silent skip: the resume face
-    // accepts a chunk only when its bytes hash to the table entry. (The
-    // source file must exist: the fetch reads the real bytes.)
+    // junk chunk FIELDS (off/len/sha256 with wrong types) no longer fall
+    // back to silent defaults (0/0/"") and reach the transfer: the table
+    // is validated UP FRONT — a wrong-typed/malformed field is a typed
+    // refusal naming the file, before any byte moves. (The source file
+    // must exist for the deeper cases; this shape dies at the gate.)
     std::fs::write(src.join("a.bin"), b"abcd").unwrap();
     std::fs::write(src.join("chunks.json"),
         r#"{"chunk_size":100,"files":[{"path":"a.bin","bytes":4,"sha256":"deadbeef","chunks":[{"off":"x","len":null,"sha256":""}]}]}"#).unwrap();
     let out = dir.join("out-junk");
     let (code, _, err) = run_bin(&["fetch", &format!("dir:{}", src.to_string_lossy()), out.to_string_lossy().as_ref()]);
-    assert_eq!(code, 1, "junk chunk fields must die on the hash gate");
+    assert_eq!(code, 1, "junk chunk fields must die typed");
     assert!(
-        err.contains("corrupt in transit"),
-        "silent defaults must be neutralized by the hash gate: {err}"
+        err.contains("sha256 is not 64-hex"),
+        "the table gate names the malformed face: {err}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -172,7 +172,7 @@ fn http_hostile_responses_die_typed() {
     let port = fake_server(vec![b"garbage, not http at all\n".to_vec()]);
     let (code, _, err) = run_bin(&["fetch", &format!("http://127.0.0.1:{port}/"), out.to_string_lossy().as_ref()]);
     assert_eq!(code, 1);
-    assert!(err.contains("chunks.json: no header terminator"), "got: {err}");
+    assert!(err.contains("chunks.json: connection closed before header terminator"), "got: {err}");
 
     // (b) junk status line: the code slot does not parse as u16
     let port = fake_server(vec![b"HTTP/1.1 junk status\r\n\r\n".to_vec()]);
@@ -234,7 +234,7 @@ fn eval_manifest_gates_die_typed() {
     let dir = tmp_dir("ev2");
     let pack = dir.join("pack");
     std::fs::create_dir_all(&pack).unwrap();
-    std::fs::write(pack.join("manifest.json"), r#"{"weights":{"index":{}},"freqs_q":[]}"#).unwrap();
+    std::fs::write(pack.join("manifest.json"), r#"{"tied":true,"weights":{"index":{}},"freqs_q":[]}"#).unwrap();
     let ds = dir.join("ds.txt");
     std::fs::write(&ds, "1\n").unwrap();
     let (code, _, err) = run_eval(&pack, &ds);
@@ -244,7 +244,7 @@ fn eval_manifest_gates_die_typed() {
     // freqs_q missing -> named gate (weights file exists this time)
     let (pack, ds) = eval_pack(
         "ev3",
-        r#"{"weights":{"index":{}}}"#,
+        r#"{"tied":true,"weights":{"index":{}}}"#,
         "1\n",
     );
     std::fs::write(pack.join("weights.float32.bin"), b"").unwrap();
@@ -255,7 +255,7 @@ fn eval_manifest_gates_die_typed() {
     // sqrt_hd_bits missing -> named gate
     let (pack, ds) = eval_pack(
         "ev4",
-        r#"{"weights":{"index":{}},"freqs_q":[]}"#,
+        r#"{"tied":true,"weights":{"index":{}},"freqs_q":[]}"#,
         "1\n",
     );
     let (code, _, err) = run_eval(&pack, &ds);
@@ -265,7 +265,7 @@ fn eval_manifest_gates_die_typed() {
     // even-length but wrong byte count -> the length gate, typed
     let (pack, ds) = eval_pack(
         "ev5",
-        r#"{"weights":{"index":{}},"freqs_q":[],"sqrt_hd_bits":"0102"}"#,
+        r#"{"tied":true,"weights":{"index":{}},"freqs_q":[],"sqrt_hd_bits":"0102"}"#,
         "1\n",
     );
     let (code, _, err) = run_eval(&pack, &ds);
@@ -283,7 +283,7 @@ fn sqrt_hd_bits_hostile_shapes_die_typed() {
     for (tag, bad) in [("odd-ascii", "xyz"), ("multibyte", "中"), ("punct", "0x02")] {
         let (pack, ds) = eval_pack(
             &format!("evsq-{tag}"),
-            r#"{"weights":{"index":{}},"freqs_q":[],"sqrt_hd_bits":"PLACE"}"#.replace("PLACE", bad).as_str(),
+            r#"{"tied":true,"weights":{"index":{}},"freqs_q":[],"sqrt_hd_bits":"PLACE"}"#.replace("PLACE", bad).as_str(),
             "1\n",
         );
         let (code, _, err) = run_eval(&pack, &ds);

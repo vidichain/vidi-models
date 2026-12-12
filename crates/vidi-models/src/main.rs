@@ -132,29 +132,70 @@ fn safe_rel(rel: &str) -> Result<(), String> {
             ));
         }
     }
+    // Windows reserved device names target hardware, not files: a chunk
+    // write aimed at "nul" vanishes, "con" echoes to a console. Gate the
+    // plain and dotted forms on Windows hosts (on Unix these are
+    // ordinary names).
+    if cfg!(windows) {
+        for seg in rel.split('/') {
+            let base = seg.split('.').next().unwrap_or("").to_ascii_lowercase();
+            if matches!(
+                base.as_str(),
+                "con" | "prn" | "aux" | "nul"
+                    | "com1" | "com2" | "com3" | "com4" | "com5" | "com6" | "com7"
+                    | "com8" | "com9"
+                    | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5" | "lpt6" | "lpt7"
+                    | "lpt8" | "lpt9"
+            ) {
+                return Err(format!(
+                    "path {rel:?} uses a Windows reserved device name ({base})"
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
 /// Recursively collect regular files under `dir`, relative forward-slash
-/// paths, sorted; metadata files excluded.
-fn collect(dir: &Path) -> std::io::Result<Vec<String>> {
+/// paths, sorted; `exclude` (exact rel names) omitted. Symlinks are
+/// refused typed: a symlinked DIRECTORY loops the walk forever (a junction
+/// back to the root hung pack/verify with no exit) and would record
+/// content from outside the tree under this pack's name; a symlinked FILE
+/// would hash bytes this pack does not carry. Every collected path is
+/// run through `safe_rel` — the consumer gates (verify/fetch) refuse
+/// anything wider, so a producer that once accepted e.g. filenames with
+/// spaces wrote sums its own verify could never re-check.
+fn collect(dir: &Path, exclude: &[&str]) -> std::io::Result<Vec<String>> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in fs::read_dir(&d)? {
             let e = e?;
+            let ft = e.file_type()?;
             let p = e.path();
-            if p.is_dir() {
+            if ft.is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "symlink in pack dir ({}) — packs must be plain trees; \
+                         replace the link with real files",
+                        p.display()
+                    ),
+                ));
+            }
+            if ft.is_dir() {
                 stack.push(p);
                 continue;
             }
             let rel = p.strip_prefix(dir).unwrap().to_slash_lossy().into_owned();
-            if rel == SUMS_FILE
-                || rel == MANIFEST_FILE
-                || rel == RELEASE_MANIFEST
-                || rel == CHUNKS_FILE
-            {
+            if exclude.contains(&rel.as_str()) {
                 continue;
+            }
+            if let Err(e) = safe_rel(&rel) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("filename not shippable: {e}"),
+                ));
             }
             out.push(rel);
         }
@@ -202,46 +243,97 @@ impl ToSlash for Path {
 }
 
 fn cmd_pack(dir: PathBuf) {
-    pack_dir(dir, MANIFEST_FILE);
+    // Model-face guard: an existing manifest.json carrying model keys
+    // (weights/config/freqs_q/tied) is the MINER'S manifest — the pack face
+    // used to overwrite it with the files face, silently destroying
+    // weights.index/config/freqs_q (the next eval dies "manifest
+    // weights.index"; the miner refuses to boot). Model packs are not in
+    // git — those bytes were unrecoverable. In the model-face case pack
+    // lists manifest.json IN the sums (the face the real shipped packs
+    // carry) and leaves the file byte-identical.
+    let model = is_model_manifest(&dir.join(MANIFEST_FILE));
+    let exclude: &[&str] = if model {
+        &[SUMS_FILE, CHUNKS_FILE, RELEASE_MANIFEST]
+    } else {
+        &[SUMS_FILE, CHUNKS_FILE, RELEASE_MANIFEST, MANIFEST_FILE]
+    };
+    let (digest, entries) = write_sums(dir.clone(), exclude);
+    if model {
+        println!(
+            "model-face manifest.json left untouched; SHA256SUMS lists it — \
+             SHA256SUMS digest (on-chain anchor): {digest}"
+        );
+    } else {
+        write_files_manifest(dir.clone(), MANIFEST_FILE, digest.clone(), entries.clone());
+        println!(
+            "packed {} files; SHA256SUMS digest (on-chain anchor): {digest}",
+            entries.len()
+        );
+    }
 }
 
-/// Write SHA256SUMS + the release manifest (under `manifest_name`) into `dir`.
-fn pack_dir(dir: PathBuf, manifest_name: &str) {
-    let files = collect(&dir).unwrap_or_else(|e| die(&format!("cannot read dir: {e}")));
+/// True when `path` parses as JSON and carries at least one MODEL-face key
+/// (weights/config/freqs_q/tied). Unparseable or absent → false (the file
+/// is not protecting model semantics).
+fn is_model_manifest(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    ["weights", "config", "freqs_q", "tied"]
+        .iter()
+        .any(|k| v.get(k).is_some())
+}
+
+/// Compute and write SHA256SUMS over `collect(dir, exclude)`, sorted by
+/// path — byte-stable across machines. Returns the sums digest (the
+/// on-chain anchor value) and the per-file (path, bytes, hash) entries so
+/// the files-face manifest never re-hashes the pack.
+fn write_sums(dir: PathBuf, exclude: &[&str]) -> (String, Vec<(String, u64, String)>) {
+    let files = collect(&dir, exclude).unwrap_or_else(|e| die(&format!("{e}")));
     if files.is_empty() {
         die("no files to pack (metadata files are excluded)");
     }
     let mut sums = String::new();
     let mut entries = Vec::new();
     for rel in &files {
-        let full = dir.join(rel);
-        let bytes = full
+        let bytes = dir
+            .join(rel)
             .metadata()
             .unwrap_or_else(|e| die(&format!("{rel}: {e}")))
             .len();
         let hash = sha256_file(&dir, rel).unwrap_or_else(|e| die(&format!("{rel}: {e}")));
         sums.push_str(&format!("{hash}  {rel}\n"));
-        entries.push(serde_json::json!({
-            "path": rel, "bytes": bytes, "sha256": hash
-        }));
+        entries.push((rel.clone(), bytes, hash));
     }
-    let sums_digest = sha256_bytes(sums.as_bytes());
-    let manifest = serde_json::json!({
-        "files": entries,
-        "sha256sums_sha256": sums_digest,
-    });
     let mut f = File::create(dir.join(SUMS_FILE)).unwrap_or_else(|e| die(&format!("write: {e}")));
     f.write_all(sums.as_bytes())
         .unwrap_or_else(|e| die(&format!("write: {e}")));
-    let mut f =
-        File::create(dir.join(manifest_name)).unwrap_or_else(|e| die(&format!("write: {e}")));
+    (sha256_bytes(sums.as_bytes()), entries)
+}
+
+/// Write the files-face release manifest (`{files:[{path,bytes,sha256}],
+/// sha256sums_sha256}`) under `name` into `dir`, from the entries the sums
+/// pass already computed.
+fn write_files_manifest(
+    dir: PathBuf,
+    name: &str,
+    sums_digest: String,
+    entries: Vec<(String, u64, String)>,
+) {
+    let files: Vec<serde_json::Value> = entries
+        .into_iter()
+        .map(|(rel, bytes, hash)| serde_json::json!({"path": rel, "bytes": bytes, "sha256": hash}))
+        .collect();
+    let manifest = serde_json::json!({
+        "files": files,
+        "sha256sums_sha256": sums_digest,
+    });
+    let mut f = File::create(dir.join(name)).unwrap_or_else(|e| die(&format!("write: {e}")));
     f.write_all(serde_json::to_string_pretty(&manifest).unwrap().as_bytes())
         .unwrap_or_else(|e| die(&format!("write: {e}")));
-    println!(
-        "packed {} files; SHA256SUMS digest (on-chain anchor): {}",
-        files.len(),
-        sums_digest
-    );
 }
 
 /// The expected-anchor face for fetch/verify. The local checks
@@ -314,6 +406,8 @@ fn node_rpc(addr: &str, req: &serde_json::Value) -> Result<serde_json::Value, St
     let s = TcpStream::connect(addr).map_err(|e| format!("connect {addr}: {e}"))?;
     s.set_read_timeout(Some(std::time::Duration::from_secs(8)))
         .ok();
+    s.set_write_timeout(Some(std::time::Duration::from_secs(8)))
+        .ok();
     let mut w = s.try_clone().map_err(|e| format!("clone: {e}"))?;
     w.write_all(req.to_string().as_bytes())
         .map_err(|e| format!("send: {e}"))?;
@@ -382,15 +476,24 @@ fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
         die("SHA256SUMS not found — run `pack` first");
     }
     let sums = fs::read_to_string(&sums_path).unwrap_or_else(|e| die(&format!("read: {e}")));
-    let files = collect(&dir).unwrap_or_else(|e| die(&format!("cannot read dir: {e}")));
+    // Both coreutils faces parse: text mode `hash␣␣path` (what this tool
+    // writes) and binary mode `hash␣*path` (what the shipped packs carry —
+    // the old parser died "bad SHA256SUMS line" on the REAL artifacts). A
+    // leading `*` marker on the path is stripped; the modes hash
+    // identically, so verification is mode-blind.
     let listed: Vec<(String, String)> = sums
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
+            let l = l.trim_end();
             let (h, p) = l
                 .split_once("  ")
+                .or_else(|| l.split_once(" *"))
                 .unwrap_or_else(|| die(&format!("bad SHA256SUMS line: {l}")));
-            let p = p.trim();
+            // Windows-built coreutils prefixes the hash with `\` in binary
+            // mode (`\hash *path`) — strip it; the digest bytes are the same
+            let h = h.strip_prefix('\\').unwrap_or(h).trim();
+            let p = p.strip_prefix('*').unwrap_or(p).trim();
             // A listed path may not point outside the pack; the
             // old shape compared strings first and hashed through
             // `dir.join(p)` — validate before any read.
@@ -407,7 +510,20 @@ fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
     // nobody pinned.
     let listed_set: std::collections::BTreeSet<&str> =
         listed.iter().map(|(p, _)| p.as_str()).collect();
-    let disk_set: std::collections::BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    let disk_all =
+        collect(&dir, &[SUMS_FILE, CHUNKS_FILE, RELEASE_MANIFEST])
+            .unwrap_or_else(|e| die(&format!("cannot read dir: {e}")));
+    // manifest.json rides the disk set only when the sums LIST it: on the
+    // pack face it is this tool's own output (excluded), on the dist and
+    // real-pack faces it is payload the miner reads (covered by the sums —
+    // the old unconditionally-excluded face left the miner's load config
+    // verifiable by no check at all).
+    let listed_has_manifest = listed_set.contains(MANIFEST_FILE);
+    let disk_set: std::collections::BTreeSet<&str> = disk_all
+        .iter()
+        .map(String::as_str)
+        .filter(|r| *r != MANIFEST_FILE || listed_has_manifest)
+        .collect();
     let mut bad = 0usize;
     if listed.len() != listed_set.len() {
         let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
@@ -441,11 +557,35 @@ fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
         }
     }
     let sums_ok = sha256_bytes(sums.as_bytes());
-    // cross-check the sums digest against the release manifest when one is
-    // present (the pack face pins sha256sums_sha256 there). A
-    // manifest-less dir has nothing to cross against; the digest still prints.
+    // cross-check the sums digest against the release pin. On the dist
+    // face (release-manifest.json present) that file is the authoritative
+    // release metadata — it used to be write-only, checked by nothing,
+    // while the model manifest's pin belongs to the SOURCE pack (a dist
+    // dir can never match it; the whole dist→fetch→verify chain died
+    // there). On the pack face (no release manifest) the files-face
+    // manifest.json pin is checked, as before. A manifest-less dir has
+    // nothing to cross against; the digest still prints.
+    let release_path = dir.join(RELEASE_MANIFEST);
     let manifest_path = dir.join(MANIFEST_FILE);
-    if manifest_path.is_file() {
+    if release_path.is_file() {
+        let release: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(&release_path)
+                .unwrap_or_else(|e| die(&format!("read release manifest: {e}"))),
+        )
+        .unwrap_or_else(|e| die(&format!("parse release manifest: {e}")));
+        match release.get("sha256sums_sha256").and_then(|v| v.as_str()) {
+            Some(pinned) if pinned == sums_ok => {}
+            Some(pinned) => {
+                eprintln!(
+                    "SUMS-DIGEST MISMATCH vs release-manifest: sums {sums_ok}, release pins {pinned}"
+                );
+                bad += 1;
+            }
+            None => eprintln!(
+                "release-manifest has no sha256sums_sha256 field — cross-check skipped"
+            ),
+        }
+    } else if manifest_path.is_file() {
         let manifest: serde_json::Value = serde_json::from_str(
             &fs::read_to_string(&manifest_path)
                 .unwrap_or_else(|e| die(&format!("read manifest: {e}"))),
@@ -516,7 +656,11 @@ fn runtime_closure(src: &Path) -> Vec<String> {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name.ends_with(suffix) {
-                    found.push(format!("{prefix}/{name}"));
+                    let rel = format!("{prefix}/{name}");
+                    if let Err(err) = safe_rel(&rel) {
+                        die(&format!("runtime closure: {err}"));
+                    }
+                    found.push(rel);
                 }
             }
         }
@@ -576,10 +720,28 @@ fn sha256_range(path: &Path, off: u64, len: u64) -> std::io::Result<String> {
 fn cmd_dist(src: PathBuf, out: PathBuf) {
     let files = runtime_closure(&src);
     fs::create_dir_all(&out).unwrap_or_else(|e| die(&format!("out dir: {e}")));
-    let chunk_size: u64 = std::env::var("VIDI_MODELS_CHUNK")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(DIST_CHUNK);
+    // Alias/nesting guard: `dist src src` used to open each source file
+    // for reading and then truncate it for writing — every closure file
+    // (manifest.json, all tensors) zeroed, then packed as empty, exit 0.
+    // A source worth GBs is not re-obtainable; the guard refuses alias and
+    // both nesting directions before any copy.
+    let src_c = fs::canonicalize(&src).unwrap_or_else(|e| die(&format!("src dir: {e}")));
+    let out_c = fs::canonicalize(&out).unwrap_or_else(|e| die(&format!("out dir: {e}")));
+    if out_c == src_c || out_c.starts_with(&src_c) || src_c.starts_with(&out_c) {
+        die(&format!(
+            "src and out must be disjoint trees (src {}, out {})",
+            src_c.display(),
+            out_c.display()
+        ));
+    }
+    let chunk_size: u64 = match std::env::var("VIDI_MODELS_CHUNK") {
+        Ok(v) => v
+            .parse()
+            .ok()
+            .filter(|c| *c >= 1)
+            .unwrap_or_else(|| die(&format!("VIDI_MODELS_CHUNK must be a positive integer, got {v:?}"))),
+        Err(_) => DIST_CHUNK,
+    };
     let mut entries = Vec::new();
     for rel in &files {
         let dst_rel = out.join(rel);
@@ -615,44 +777,124 @@ fn cmd_dist(src: PathBuf, out: PathBuf) {
         serde_json::to_string_pretty(&chunks_manifest).unwrap(),
     )
     .unwrap_or_else(|e| die(&format!("write chunks: {e}")));
-    pack_dir(out.clone(), RELEASE_MANIFEST);
+    // The dist sums cover manifest.json: on this face it is PAYLOAD the
+    // miner loads, not this tool's metadata — listing it is what puts the
+    // miner's load config inside the anchor's transitive coverage (the old
+    // exclusion left it pinned only by chunks.json, i.e. by the very
+    // channel a hijacker controls).
+    let (digest, sum_entries) = write_sums(out.clone(), &[SUMS_FILE, CHUNKS_FILE, RELEASE_MANIFEST]);
+    write_files_manifest(out.clone(), RELEASE_MANIFEST, digest.clone(), sum_entries);
     println!(
-        "dist complete: {} runtime files; kill-safe fetch via `vidi-models fetch dir:<dist> <out>`",
+        "dist complete: {} runtime files; SHA256SUMS digest {digest}; kill-safe fetch via `vidi-models fetch dir:<dist> <out>`",
         files.len()
     );
 }
 
+/// Upper bound for a metadata body fetched WITHOUT an explicit length
+/// (chunks.json / SHA256SUMS / release-manifest.json): the old read was
+/// unbounded, so a broken or hostile endpoint streaming without end grew
+/// the buffer until OOM. Real metadata is orders of magnitude below this.
+const METADATA_CAP: usize = 64 * 1024 * 1024;
+/// Upper bound for a single chunk the table may demand (the dist face
+/// chunks at 64 MiB; anything near this is a hostile table, not a chunk).
+const MAX_CHUNK_BYTES: u64 = 1 << 30;
+
 /// Raw HTTP/1.1 GET with an optional byte-range, std-only. Returns the body.
-/// Accepts 200 (full) or 206 (partial) answers.
+/// Accepts 200 (full) or 206 (partial) answers. `base` is
+/// `http://host[:port][/base/path]` — the documented base-path form used to
+/// be parsed apart (the path component glued itself to the port or the
+/// host, so every base-with-path spec died before sending a packet); the
+/// authority is split from the base path here and every request target is
+/// prefixed with it. IPv6 literals (`http://[::1]:8080/`) are supported.
 fn http_get_range(base: &str, path: &str, off: u64, len: Option<u64>) -> Result<Vec<u8>, String> {
     use std::net::TcpStream;
-    let authority = base
+    use std::io::BufRead;
+    let rest = base
         .strip_prefix("http://")
         .ok_or_else(|| format!("bad base {base:?}"))?;
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse::<u16>().map_err(|e| format!("port: {e}"))?),
-        None => (authority, 80u16),
+    let (authority, base_path_raw) = rest.split_once('/').unwrap_or((rest, ""));
+    let base_path = if base_path_raw.is_empty() {
+        String::new()
+    } else {
+        format!("/{}", base_path_raw.trim_end_matches('/'))
     };
-    let mut s = TcpStream::connect((host, port)).map_err(|e| format!("connect: {e}"))?;
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, after) = v6
+            .split_once(']')
+            .ok_or_else(|| format!("bad IPv6 literal in base {base:?}"))?;
+        let p = match after.strip_prefix(':') {
+            Some(p) => p.parse::<u16>().map_err(|e| format!("port: {e}"))?,
+            None => 80u16,
+        };
+        (h.to_string(), p)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (
+                h.to_string(),
+                p.parse::<u16>().map_err(|e| format!("port: {e}"))?,
+            ),
+            None => (authority.to_string(), 80u16),
+        }
+    };
+    let mut s = TcpStream::connect((host.as_str(), port)).map_err(|e| format!("connect: {e}"))?;
     s.set_read_timeout(Some(std::time::Duration::from_secs(30)))
         .ok();
+    s.set_write_timeout(Some(std::time::Duration::from_secs(30)))
+        .ok();
     let range = match len {
-        Some(l) => format!("bytes={off}-{}", off + l - 1),
+        Some(l) => {
+            let end = off
+                .checked_add(l)
+                .filter(|e| *e >= 1)
+                .ok_or_else(|| format!("range {off}+{l} overflows"))?;
+            format!("bytes={off}-{}", end - 1)
+        }
         None => format!("bytes={off}-"),
     };
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nRange: {range}\r\nConnection: close\r\nAccept: */*\r\n\r\n"
+        "GET {base_path}{path} HTTP/1.1\r\nHost: {host}:{port}\r\nRange: {range}\r\nConnection: close\r\nAccept: */*\r\n\r\n"
     );
     s.write_all(req.as_bytes())
         .map_err(|e| format!("send: {e}"))?;
-    let mut raw = Vec::new();
-    s.read_to_end(&mut raw).map_err(|e| format!("read: {e}"))?;
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "no header terminator".to_string())?;
-    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
-    let body = raw[split + 4..].to_vec();
+    // Two-phase read: headers first (bounded — a hostile endpoint streaming
+    // a never-ending header dies typed), then the body under the length
+    // bound. Reading the whole response under take(len) would cap the
+    // headers too — a small chunk request could swallow its own header
+    // terminator.
+    let mut reader = std::io::BufReader::new(&mut s);
+    const HEADER_CAP: usize = 64 * 1024;
+    let mut head_buf = Vec::new();
+    loop {
+        let mut line = Vec::new();
+        reader
+            .read_until(b'\n', &mut line)
+            .map_err(|e| format!("read: {e}"))?;
+        if line.is_empty() {
+            return Err("connection closed before header terminator".to_string());
+        }
+        head_buf.extend_from_slice(&line);
+        if head_buf.ends_with(b"\r\n\r\n") {
+            break;
+        }
+        if head_buf.len() > HEADER_CAP {
+            return Err(format!("response headers exceed the {HEADER_CAP}-byte cap"));
+        }
+    }
+    let mut body = Vec::new();
+    let bound: u64 = match len {
+        Some(l) => l,
+        None => (METADATA_CAP + 1) as u64,
+    };
+    reader
+        .take(bound)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("read: {e}"))?;
+    if len.is_none() && body.len() > METADATA_CAP {
+        return Err(format!(
+            "metadata body exceeds the {METADATA_CAP}-byte cap — the source is broken or hostile"
+        ));
+    }
+    let head = String::from_utf8_lossy(&head_buf).into_owned();
     let status = head
         .lines()
         .next()
@@ -706,9 +948,16 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
     } else {
         die("spec must be dir:<path> or http://host[:port]/base/");
     };
-    let die_after: Option<usize> = std::env::var("VIDI_FETCH_DIE_AFTER_CHUNKS")
-        .ok()
-        .and_then(|v| v.parse().ok());
+    let die_after: Option<usize> = if cfg!(debug_assertions) {
+        std::env::var("VIDI_FETCH_DIE_AFTER_CHUNKS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    } else {
+        // the kill-safe drill hook must not be inheritable by a production
+        // run: a leftover export in an operator shell used to abort any
+        // release fetch mid-flight with exit 9
+        None
+    };
     let fetch_range = |rel: &str, off: u64, len: u64| -> Vec<u8> {
         match &src {
             Src::Dir(d) => {
@@ -716,10 +965,18 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
                 let mut f = File::open(d.join(rel)).unwrap_or_else(|e| die(&format!("{rel}: {e}")));
                 f.seek(SeekFrom::Start(off))
                     .unwrap_or_else(|e| die(&format!("{rel}: {e}")));
+                // no with_capacity: the table is channel data and a hostile
+                // len must not become an up-front allocation of that size
+                let mut v = Vec::new();
                 let mut r = f.take(len);
-                let mut v = Vec::with_capacity(len as usize);
                 r.read_to_end(&mut v)
                     .unwrap_or_else(|e| die(&format!("{rel}: {e}")));
+                if v.len() as u64 != len {
+                    die(&format!(
+                        "{rel}: short read at {off}+{len} (got {} bytes)",
+                        v.len()
+                    ));
+                }
                 v
             }
             Src::Url(u) => http_get_range(u, &format!("/{rel}"), off, Some(len))
@@ -741,8 +998,10 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
     };
     let cm: serde_json::Value = serde_json::from_slice(&chunks_raw)
         .unwrap_or_else(|e| die(&format!("chunks.json parse: {e}")));
+    let listed = cm["chunk_size"].as_u64().unwrap_or_else(|| {
+        die("chunks.json has no usable chunk_size — the table is malformed (the old face read it as 0, so --chunk 0 passed)")
+    });
     if let Some(ov) = chunk_override {
-        let listed = cm["chunk_size"].as_u64().unwrap_or(0);
         if ov != listed {
             die(&format!(
                 "--chunk {ov} does not match the chunks.json chunk_size {listed} — the chunk table is authoritative"
@@ -770,6 +1029,45 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
         let want_sha = f["sha256"]
             .as_str()
             .unwrap_or_else(|| die(&format!("{rel}: no sha256")));
+        if !(want_sha.len() == 64 && want_sha.bytes().all(|b| b.is_ascii_hexdigit())) {
+            die(&format!("{rel}: sha256 is not 64-hex — malformed chunk table"));
+        }
+        // Validate the whole chunk table BEFORE any transfer: off/len must
+        // fit the declared file, hashes must be well-shaped 64-hex. The old
+        // face trusted these fields into arithmetic (`off + l - 1` overflow)
+        // and up-front allocations sized by a hostile len.
+        let mut table: Vec<(u64, u64, String)> = Vec::new();
+        for c in f["chunks"]
+            .as_array()
+            .unwrap_or_else(|| die(&format!("{rel}: no chunks")))
+        {
+            let off = c["off"]
+                .as_u64()
+                .unwrap_or_else(|| die(&format!("{rel}: chunk without off")));
+            let len = c["len"]
+                .as_u64()
+                .unwrap_or_else(|| die(&format!("{rel}: chunk without len")));
+            let csha = c["sha256"]
+                .as_str()
+                .unwrap_or_else(|| die(&format!("{rel}: chunk without sha256")));
+            if len == 0 {
+                die(&format!("{rel}: zero-length chunk at {off}"));
+            }
+            if len > MAX_CHUNK_BYTES {
+                die(&format!(
+                    "{rel}: chunk len {len} exceeds the {MAX_CHUNK_BYTES}-byte cap"
+                ));
+            }
+            if off.checked_add(len).map_or(true, |e| e > bytes) {
+                die(&format!(
+                    "{rel}: chunk {off}+{len} exceeds the declared file ({bytes} bytes)"
+                ));
+            }
+            if !(csha.len() == 64 && csha.bytes().all(|b| b.is_ascii_hexdigit())) {
+                die(&format!("{rel}: chunk hash at {off} is not 64-hex"));
+            }
+            table.push((off, len, csha.to_ascii_lowercase()));
+        }
         let tmp = out.join(format!("{rel}.tmp"));
         if let Some(parent) = tmp.parent() {
             fs::create_dir_all(parent).unwrap_or_else(|e| die(&format!("{rel}: {e}")));
@@ -818,23 +1116,17 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
                     .unwrap_or_else(|e| die(&format!("{rel}: {e}")));
             }
         }
-        for c in f["chunks"]
-            .as_array()
-            .unwrap_or_else(|| die(&format!("{rel}: no chunks")))
-        {
-            let off = c["off"].as_u64().unwrap_or(0);
-            let len = c["len"].as_u64().unwrap_or(0);
-            let csha = c["sha256"].as_str().unwrap_or("");
+        for (off, len, csha) in &table {
             // hash-driven resume: keep the chunk only when the bytes on disk
             // hash to the table entry (short reads and zero-fill both miss)
-            let existing = sha256_range(&tmp, off, len).ok();
-            if existing.as_deref() == Some(csha) {
+            let existing = sha256_range(&tmp, *off, *len).ok();
+            if existing.as_deref() == Some(csha.as_str()) {
                 skipped += 1;
                 continue;
             }
-            let data = fetch_range(rel, off, len);
+            let data = fetch_range(rel, *off, *len);
             let got = hex(&Sha256::digest(&data));
-            if got != csha {
+            if &got != csha {
                 die(&format!(
                     "{rel}: chunk {off}+{len} corrupt in transit (want {csha}, got {got})"
                 ));
@@ -844,7 +1136,7 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
                 .open(&tmp)
                 .unwrap_or_else(|e| die(&format!("{rel}: {e}")));
             use std::io::{Seek, SeekFrom};
-            t.seek(SeekFrom::Start(off))
+            t.seek(SeekFrom::Start(*off))
                 .unwrap_or_else(|e| die(&format!("{rel}: {e}")));
             t.write_all(&data)
                 .unwrap_or_else(|e| die(&format!("{rel}: {e}")));
@@ -856,8 +1148,19 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
                 }
             }
         }
+        // pin the length before the whole-file gate: a table entry that
+        // wrote past `bytes` (hostile, since the validation above bounds
+        // every chunk — this is the belt to the validation's braces) must
+        // not ship a longer file under a prefix-matching hash
+        {
+            let t = File::options()
+                .write(true)
+                .open(&tmp)
+                .unwrap_or_else(|e| die(&format!("{rel}: {e}")));
+            t.set_len(bytes).unwrap_or_else(|e| die(&format!("{rel}: {e}")));
+        }
         let whole = sha256_range(&tmp, 0, bytes).unwrap_or_else(|e| die(&format!("{rel}: {e}")));
-        if whole != want_sha {
+        if whole != want_sha.to_ascii_lowercase() {
             die(&format!(
                 "{rel}: whole-file sha mismatch after fetch (want {want_sha}, got {whole})"
             ));
@@ -979,8 +1282,43 @@ fn cmd_eval(args: &[String]) {
     )
     .unwrap_or_else(|e| die(&format!("manifest json: {e}")));
     vidi_kernels_ref::tables::verify_tables().unwrap_or_else(|e| die(&e));
-    let tied = man["tied"].as_bool().unwrap_or(false);
+    // `tied` is semantic (untied embedding vs lm_head) — the old silent
+    // default of false fed the engine a semantics the manifest never chose.
+    let tied = man["tied"]
+        .as_bool()
+        .unwrap_or_else(|| die("manifest tied: missing or not a bool"));
+    // The eval input is the weights blob: when the pack carries SHA256SUMS,
+    // its weights entry is hashed and compared BEFORE any forward pass — an
+    // eval receipt used to bind digests computed over unverified bytes with
+    // a self-reported model_anchor.
     let wpath = pack_dir.join("weights.float32.bin");
+    {
+        let sums_p = pack_dir.join("SHA256SUMS");
+        if sums_p.is_file() {
+            let sums = fs::read_to_string(&sums_p).unwrap_or_else(|e| die(&format!("read sums: {e}")));
+            let mut found: Option<String> = None;
+            for l in sums.lines().filter(|l| !l.trim().is_empty()) {
+                let l = l.trim_end();
+                if let Some((h, p)) = l.split_once("  ").or_else(|| l.split_once(" *")) {
+                    let p = p.strip_prefix('*').unwrap_or(p).trim();
+                    if p == "weights.float32.bin" {
+                        found = Some(h.to_string());
+                    }
+                }
+            }
+            if let Some(want) = found {
+                let actual =
+                    sha256_file(&pack_dir, "weights.float32.bin").unwrap_or_else(|e| die(&format!("weights: {e}")));
+                if actual != want.to_ascii_lowercase() {
+                    die(&format!(
+                        "weights.float32.bin: hash mismatch vs SHA256SUMS (listed {want}, actual {actual}) — refusing to eval unverified weights"
+                    ));
+                }
+            } else {
+                eprintln!("(SHA256SUMS does not list weights.float32.bin: weights hash check skipped)");
+            }
+        }
+    }
 
     use std::io::{Seek, SeekFrom};
     let mut raw2d: Vec<vidi_kernels_ref::pack::RawTensor> = Vec::new();
@@ -995,13 +1333,23 @@ fn cmd_eval(args: &[String]) {
             .map(|m| m.len())
             .unwrap_or_else(|e| die(&format!("weights metadata: {e}")));
         for (name, ent) in index.iter() {
-            let off = ent["offset"].as_u64().unwrap_or(0);
+            // offset/count are semantic (where each tensor lives): the old
+            // silent defaults (offset 0, count 0) decoded a hostile/mistyped
+            // manifest into plausible-looking garbage digests
+            let off = ent["offset"]
+                .as_u64()
+                .unwrap_or_else(|| die(&format!("{name}: offset missing or not u64")));
             // Count is a u64 all the way; `count * 4` and the
             // allocation are checked against a hard cap AND the weights
             // file's own length — the old `count as usize` + unchecked `* 4`
             // overflowed (debug panic / release wrap) and allocated without
             // any bound on a hostile manifest.
-            let count = ent["count"].as_u64().unwrap_or(0);
+            let count = ent["count"]
+                .as_u64()
+                .unwrap_or_else(|| die(&format!("{name}: count missing or not u64")));
+            if count == 0 {
+                die(&format!("{name}: zero-count tensor"));
+            }
             let nbytes = count
                 .checked_mul(4)
                 .unwrap_or_else(|| die(&format!("{name}: count {count} overflows count*4")));
@@ -1020,19 +1368,30 @@ fn cmd_eval(args: &[String]) {
             }
             let nbytes = usize::try_from(nbytes)
                 .unwrap_or_else(|_| die(&format!("{name}: tensor size does not fit this platform")));
-            let shape: Vec<usize> = ent["shape"]
-                .as_array()
-                .map(|a| {
+            // shape is semantic (2-D = weight matrix, else gains vector):
+            // a missing/empty shape used to silently reclassify a 2-D
+            // weight as a gains vector
+            let shape: Vec<usize> = match ent["shape"].as_array() {
+                Some(a) => {
+                    if a.is_empty() || a.len() > 2 {
+                        die(&format!(
+                            "{name}: shape must have 1 or 2 entries, got {}",
+                            a.len()
+                        ));
+                    }
                     a.iter()
                         .map(|v| {
-                            let n = v.as_u64().unwrap_or(0);
+                            let n = v.as_u64().unwrap_or_else(|| {
+                                die(&format!("{name}: shape entry missing or not u64"))
+                            });
                             usize::try_from(n).unwrap_or_else(|_| {
                                 die(&format!("{name}: shape entry {n} does not fit this platform"))
                             })
                         })
                         .collect()
-                })
-                .unwrap_or_default();
+                }
+                None => die(&format!("{name}: shape missing or not an array")),
+            };
             if shape.len() == 2 {
                 let area = (shape[0] as u64).checked_mul(shape[1] as u64);
                 if area != Some(count) {
@@ -1068,7 +1427,10 @@ fn cmd_eval(args: &[String]) {
         .as_array()
         .unwrap_or_else(|| die("manifest freqs_q"))
         .iter()
-        .map(|v| v.as_i64().unwrap_or(0))
+        .map(|v| {
+            v.as_i64()
+                .unwrap_or_else(|| die("manifest freqs_q: entry missing or not i64"))
+        })
         .collect();
     let hexs = man["sqrt_hd_bits"].as_str().unwrap_or_else(|| die("manifest sqrt_hd_bits"));
     // fail-closed decode: the string must be even-length
@@ -1091,8 +1453,16 @@ fn cmd_eval(args: &[String]) {
         u64::from_le_bytes(hd_bytes.try_into().unwrap_or_else(|_| die("sqrt_hd_bits length")));
     // ---- gate the dataset BEFORE any engine construction: a hostile seed
     // line dies typed, before any forward pass (typed-never-panics; the
-    // engine constructor refuses degenerate dims outright).
-    let text = fs::read_to_string(&dataset).unwrap_or_else(|e| die(&format!("dataset: {e}")));
+    // engine constructor refuses degenerate dims outright). The dataset is
+    // read ONCE — the old face parsed the seeds from one read and hashed a
+    // second read into the receipt, so a file swapped between the two reads
+    // bound a dataset_sha256 describing bytes that never produced the
+    // printed result.
+    let dataset_bytes =
+        fs::read(&dataset).unwrap_or_else(|e| die(&format!("dataset: {e}")));
+    let text = String::from_utf8(dataset_bytes.clone())
+        .map_err(|_| die("dataset: not valid UTF-8"))
+        .unwrap_or_default();
     let mut seeds: Vec<[u8; 32]> = Vec::new();
     for line in text.lines() {
         let l = line.trim();
@@ -1105,11 +1475,7 @@ fn cmd_eval(args: &[String]) {
         die("eval dataset has no seed lines");
     }
 
-    let pack = vidi_kernels_ref::pack::Pack::build(&raw2d, &gains_raw, tied, &freqs, sqrt_hd_bits, true)
-        .unwrap_or_else(|e| die(&e));
-    drop(raw2d);
-    drop(gains_raw);
-
+    // ---- config and dims BEFORE any build: every hostile shape dies typed
     let cfg = &man["config"];
     let dims = vidi_kernels_ref::engine::Dims {
         h: cfg["h"].as_u64().unwrap_or(0) as usize,
@@ -1141,7 +1507,70 @@ fn cmd_eval(args: &[String]) {
             dims.hd
         ));
     }
-    let engine = vidi_kernels_ref::engine::Engine::new(&pack, dims);
+    // Engine-relation gates the constructor only ASSERTs (an assert here is
+    // an exit-101 panic face, not a typed refusal): GQA head arithmetic and
+    // the rope-table length are checked typed, before any build.
+    if dims.kvh.saturating_mul(dims.rep) != dims.nh {
+        die(&format!(
+            "eval config: kvh*rep ({}) must equal nh ({})",
+            dims.kvh * dims.rep,
+            dims.nh
+        ));
+    }
+    if freqs.len() != dims.hd / 2 {
+        die(&format!(
+            "eval config: freqs_q has {} entries, hd/2 is {}",
+            freqs.len(),
+            dims.hd / 2
+        ));
+    }
+    // Any residual constructor assert (tensor presence/kind/row relations)
+    // is converted to the typed face: the panic payload rides the error,
+    // the hook stays silent, and the exit code is the family gate.
+    let silenced = {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        prev
+    };
+    let build = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        vidi_kernels_ref::pack::Pack::build(&raw2d, &gains_raw, tied, &freqs, sqrt_hd_bits, true)
+    }));
+    // the closure returns Pack::build's own Result — unwrap the typed layer
+    // here, the panic layer in the match below
+    let pack = match build {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => die(&format!("pack build refused: {e}")),
+        Err(payload) => {
+            std::panic::set_hook(silenced);
+            die(&format!(
+                "pack build refused: {}",
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "constructor panic (see manifest)".to_string())
+            ))
+        }
+    };
+    drop(raw2d);
+    drop(gains_raw);
+    let engine = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        vidi_kernels_ref::engine::Engine::new(&pack, dims)
+    })) {
+        Ok(e) => e,
+        Err(payload) => {
+            std::panic::set_hook(silenced);
+            die(&format!(
+                "engine construction refused: {}",
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "constructor panic (see config)".to_string())
+            ))
+        }
+    };
+    std::panic::set_hook(silenced);
 
     // ---- run each seed line
     let mut per: Vec<([u8; 32], String)> = Vec::new();
@@ -1166,10 +1595,11 @@ fn cmd_eval(args: &[String]) {
         h.finalize().iter().map(|x| format!("{x:02x}")).collect::<String>()
     };
 
+    // digest of the SAME bytes the seeds were parsed from (no re-read, no
+    // TOCTOU window between computation and receipt)
     let dataset_digest = {
-        let b = fs::read(&dataset).unwrap_or_else(|e| die(&format!("dataset read: {e}")));
         let mut h = Sha256::new();
-        h.update(&b);
+        h.update(&dataset_bytes);
         h.finalize().iter().map(|x| format!("{x:02x}")).collect::<String>()
     };
     let config_digest = match &config_path {
@@ -1187,7 +1617,10 @@ fn cmd_eval(args: &[String]) {
     let model_anchor = {
         let p = pack_dir.join("SHA256SUMS");
         if p.exists() {
-            let b = fs::read(&p).unwrap_or_default();
+            // a silent default here hashed the EMPTY byte string into the
+            // receipt when the file vanished mid-run — a read error is a
+            // typed death, never a fake anchor
+            let b = fs::read(&p).unwrap_or_else(|e| die(&format!("read SHA256SUMS: {e}")));
             let mut h = Sha256::new();
             h.update(&b);
             h.finalize().iter().map(|x| format!("{x:02x}")).collect::<String>()
@@ -1272,7 +1705,7 @@ mod tests {
         let d = tempdir("meta");
         fs::write(d.join("weights.bin"), vec![1u8; 100]).unwrap();
         cmd_pack(d.clone());
-        let files = collect(&d).unwrap();
+        let files = collect(&d, &[SUMS_FILE, MANIFEST_FILE]).unwrap();
         assert_eq!(files, vec!["weights.bin"]);
         fs::remove_dir_all(&d).ok();
     }
