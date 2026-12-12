@@ -210,25 +210,28 @@ Read this before writing automation on top:
 - **File names**: paths with spaces, backslashes, `?`, `#`, control characters,
   absolute forms or `..` segments are refused at pack time (and again on
   verify/fetch). Windows reserved device names (`con`, `nul`, `com1`, …) are
-  refused on Windows. Non-UTF-8 file names fail with a file-open error.
+  refused on Windows. Non-UTF-8 file names are refused at pack time with a
+  typed error.
 - **Symlinks** in a pack are refused: a symlinked directory would loop the walk
   and a symlinked file would hash bytes the pack does not carry.
-- **Chunk size**: `fetch` refuses a chunk larger than 1 GiB; keep `dist`
-  chunk sizes at or below that (the default 64 MiB is safe).
+- **Chunk size**: `dist` refuses a chunk larger than 1 GiB, and `fetch` refuses
+  such a table — the two faces share the same cap (default 64 MiB).
 - **Endpoints**: `fetch` speaks plain `http://` only — no TLS, no redirects —
   and builds request targets from file names without percent-encoding. Names
   containing `%` may need an HTTP server that tolerates raw targets.
 - **Metadata caps**: `chunks.json`/`SHA256SUMS` bodies fetched without a length
   are capped at 64 MiB; response headers are capped at 64 KiB.
 - **Eval tensors**: each tensor window is capped at 4 GiB; offset/count/shape
-  and the config dims are all type-checked before the engine is built. Eval
-  loads the weights file into memory — size the machine accordingly.
-- **Unknown flags are ignored** by `verify`/`fetch` today, so a typo such as
-  `--anchro` degrades to UNANCHORED rather than an error. Always read the
-  disposition line; do not treat exit 0 alone as "authenticated".
-- **`fetch` needs a clean output dir** and a dist-shaped source (see Quickstart).
-- `pack` overwrites a `manifest.json` that does not parse as a model manifest —
-  keep backups of hand-produced model manifests.
+  (including a 1-D vector's count) and the config dims are all type-checked
+  before the engine is built. Eval loads the weights file into memory — size
+  the machine accordingly.
+- **Unknown flags and surplus arguments are refused** by every verb (exit 2),
+  so a typo such as `--anchro` is an error rather than a silent UNANCHORED run.
+- **`fetch` needs a clean output dir** and a dist-shaped source (see Quickstart);
+  a `dir:` source may not be the output dir itself or nest with it.
+- **`pack` never overwrites an unknown manifest**: an existing `manifest.json`
+  that is neither a model manifest nor this tool's files face is refused (a
+  truncated model manifest used to be destroyed by exactly this path).
 
 ---
 
