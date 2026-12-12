@@ -342,3 +342,64 @@ fn unshippable_filename_refuses_at_pack_time() {
         "a refused pack must not ship sums"
     );
 }
+
+/// Pin 9: an unknown flag is a usage error, not a silently ignored token —
+/// a typo such as `--anchro` used to degrade verify to UNANCHORED and still
+/// exit 0, so automation reading only the exit code treated it as verified.
+#[test]
+fn unknown_flags_refuse_instead_of_degrading() {
+    let dir = tempdir("flag");
+    std::fs::write(dir.join("a.txt"), b"x").unwrap();
+    let anchor = "ab".repeat(32);
+    let (code, _o, err) = run(&["verify", dir.to_str().unwrap(), "--anchro", &anchor]);
+    assert_eq!(code, 2, "unknown flag is a usage error: {err}");
+    assert!(err.contains("unknown flag"), "{err}");
+    // a surplus positional on a one-dir command is the same usage face
+    let (code, _o, _e) = run(&["pack", dir.to_str().unwrap(), "extra"]);
+    assert_eq!(code, 2, "surplus positional refuses");
+}
+
+/// Pin 10: a dist chunk larger than the fetch cap refuses at build time
+/// (the old face shipped a distribution fetch could never consume).
+#[test]
+fn dist_chunk_over_the_fetch_cap_refuses() {
+    let src = make_real_source("bigchunk");
+    let out = tempdir("bigchunk-out");
+    let mut cmd = Command::new(exe());
+    cmd.args(["dist", src.to_str().unwrap(), out.to_str().unwrap()])
+        .env("VIDI_MODELS_CHUNK", "1073741825"); // 1 GiB + 1
+    let st = cmd.output().expect("spawn dist");
+    assert_eq!(st.status.code(), Some(1), "over-cap chunk must die typed");
+    let err = String::from_utf8_lossy(&st.stderr).into_owned();
+    assert!(err.contains("chunk cap"), "{err}");
+}
+
+/// Pin 11: an existing manifest.json that is neither face is refused, never
+/// overwritten — a truncated model manifest used to be clobbered by pack.
+#[test]
+fn unknown_manifest_face_refuses_pack() {
+    let dir = tempdir("unknown-manifest");
+    std::fs::write(dir.join("manifest.json"), b"{\"weights\":").unwrap(); // truncated JSON
+    std::fs::write(dir.join("a.bin"), b"data").unwrap();
+    let (code, _o, err) = run(&["pack", dir.to_str().unwrap()]);
+    assert_eq!(code, 1, "unknown manifest face must refuse: {err}");
+    assert!(err.contains("neither a model manifest"), "{err}");
+    assert_eq!(
+        std::fs::read(dir.join("manifest.json")).unwrap(),
+        b"{\"weights\":",
+        "the existing bytes survive the refusal"
+    );
+}
+
+/// Pin 12: fetching a dir source into itself refuses before any write (the
+/// dist alias guard's sibling; the old fetch face renamed files over their
+/// own source).
+#[test]
+fn fetch_dir_source_into_itself_refuses() {
+    let src = tempdir("selfetch");
+    std::fs::write(src.join("a.bin"), b"data").unwrap();
+    let spec = format!("dir:{}", src.to_str().unwrap());
+    let (code, _o, err) = run(&["fetch", &spec, src.to_str().unwrap()]);
+    assert_eq!(code, 1, "fetch into itself must refuse");
+    assert!(err.contains("disjoint trees"), "{err}");
+}

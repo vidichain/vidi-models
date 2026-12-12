@@ -58,11 +58,32 @@ const MAX_TENSOR_BYTES: u64 = 1 << 32;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("pack") => cmd_pack(dir_of(&args, 1)),
+        Some("pack") => {
+            let dir = dir_of(&args, 1);
+            if args.len() > 2 {
+                usage_exit();
+            }
+            cmd_pack(dir)
+        }
+        // verify/fetch keep dir_of's "missing <dir>" face; strict_args below
+        // refuses every surplus or unknown token after the positionals.
         Some("verify") => cmd_verify(&args),
-        Some("anchor") => cmd_anchor(dir_of(&args, 1)),
+        Some("anchor") => {
+            let dir = dir_of(&args, 1);
+            if args.len() > 2 {
+                usage_exit();
+            }
+            cmd_anchor(dir)
+        }
         Some("eval") => cmd_eval(&args[1..]),
-        Some("dist") => cmd_dist(dir_of(&args, 1), dir_of(&args, 2)),
+        Some("dist") => {
+            let src = dir_of(&args, 1);
+            let out = dir_of(&args, 2);
+            if args.len() > 3 {
+                usage_exit();
+            }
+            cmd_dist(src, out)
+        }
         Some("fetch") => cmd_fetch(&args, dir_of(&args, 2)),
         _ => {
             eprintln!(
@@ -187,7 +208,22 @@ fn collect(dir: &Path, exclude: &[&str]) -> std::io::Result<Vec<String>> {
                 stack.push(p);
                 continue;
             }
-            let rel = p.strip_prefix(dir).unwrap().to_slash_lossy().into_owned();
+            let rel_os = p.strip_prefix(dir).unwrap();
+            // A non-UTF-8 name has no byte-stable SHA256SUMS spelling: the
+            // old lossy conversion wrote a sums line for a name that does
+            // not exist, so the hash read died as "No such file" (misleading).
+            // Refuse it typed at pack time instead.
+            let Some(rel_str) = rel_os.to_str() else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("filename is not valid UTF-8: {}", p.display()),
+                ));
+            };
+            let rel = if cfg!(windows) {
+                rel_str.replace('\\', "/")
+            } else {
+                rel_str.to_string()
+            };
             if exclude.contains(&rel.as_str()) {
                 continue;
             }
@@ -227,17 +263,32 @@ fn sha256_bytes(b: &[u8]) -> String {
     hex(&Sha256::digest(b))
 }
 
-trait ToSlash {
-    fn to_slash_lossy(&self) -> std::borrow::Cow<'_, str>;
+fn usage_exit() -> ! {
+    eprintln!(
+        "usage: vidi-models <pack|verify|anchor|eval|dist|fetch> … (see README for the full table)"
+    );
+    std::process::exit(2);
 }
-impl ToSlash for Path {
-    fn to_slash_lossy(&self) -> std::borrow::Cow<'_, str> {
-        // Path::to_string_lossy then backslash-normalize (Windows-safe)
-        let s = self.to_string_lossy();
-        if s.contains('\\') {
-            std::borrow::Cow::Owned(s.replace('\\', "/"))
+
+/// Refuse any token shape the command does not understand: an unknown
+/// `--flag` (a typo such as `--anchro` used to degrade verify to UNANCHORED
+/// and still exit 0) or a surplus positional. Each allowed flag consumes the
+/// next token as its value.
+fn strict_args(args: &[String], allowed_flags: &[&str]) {
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a.starts_with("--") {
+            if !allowed_flags.contains(&a.as_str()) {
+                eprintln!("error: unknown flag {a}");
+                std::process::exit(2);
+            }
+            // a trailing flag's missing value is the command's own parser's
+            // face (it names the flag); this gate only rejects unknowns
+            i += 2;
         } else {
-            s
+            eprintln!("error: unexpected argument {a:?}");
+            std::process::exit(2);
         }
     }
 }
@@ -251,7 +302,24 @@ fn cmd_pack(dir: PathBuf) {
     // git — those bytes were unrecoverable. In the model-face case pack
     // lists manifest.json IN the sums (the face the real shipped packs
     // carry) and leaves the file byte-identical.
-    let model = is_model_manifest(&dir.join(MANIFEST_FILE));
+    //
+    // An existing manifest that is NEITHER face is refused: a truncated
+    // model manifest no longer parses as a model face, and the old silent
+    // "not model -> overwrite" path destroyed exactly that file.
+    let man_path = dir.join(MANIFEST_FILE);
+    let face = if man_path.exists() {
+        manifest_face(&man_path)
+    } else {
+        ManifestFace::Files
+    };
+    if matches!(face, ManifestFace::Unknown) {
+        die(&format!(
+            "{} exists but is neither a model manifest nor this tool's files face — \
+             refusing to overwrite it; move it aside and re-run pack",
+            man_path.display()
+        ));
+    }
+    let model = matches!(face, ManifestFace::Model);
     let exclude: &[&str] = if model {
         &[SUMS_FILE, CHUNKS_FILE, RELEASE_MANIFEST]
     } else {
@@ -272,19 +340,38 @@ fn cmd_pack(dir: PathBuf) {
     }
 }
 
+/// The three shapes an existing manifest.json can have. Only `Files` is
+/// this tool's to rewrite; `Model` is payload it must list and leave alone;
+/// `Unknown` (unparseable, or a JSON object that is neither face) must be
+/// refused rather than clobbered.
+enum ManifestFace {
+    Model,
+    Files,
+    Unknown,
+}
+
 /// True when `path` parses as JSON and carries at least one MODEL-face key
-/// (weights/config/freqs_q/tied). Unparseable or absent → false (the file
-/// is not protecting model semantics).
-fn is_model_manifest(path: &Path) -> bool {
+/// (weights/config/freqs_q/tied). Unparseable or absent → Unknown (the file
+/// is not protecting model semantics, but it is also not provably ours).
+fn manifest_face(path: &Path) -> ManifestFace {
     let Ok(text) = fs::read_to_string(path) else {
-        return false;
+        return ManifestFace::Unknown;
     };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return false;
+        return ManifestFace::Unknown;
     };
-    ["weights", "config", "freqs_q", "tied"]
+    if ["weights", "config", "freqs_q", "tied"]
         .iter()
         .any(|k| v.get(k).is_some())
+    {
+        ManifestFace::Model
+    } else if v.get("files").map(|f| f.is_array()).unwrap_or(false)
+        && v.get("sha256sums_sha256").is_some()
+    {
+        ManifestFace::Files
+    } else {
+        ManifestFace::Unknown
+    }
 }
 
 /// Compute and write SHA256SUMS over `collect(dir, exclude)`, sorted by
@@ -466,6 +553,7 @@ fn resolve_anchor(a: &AnchorArgs) -> AnchorState {
 
 fn cmd_verify(args: &[String]) {
     let dir = dir_of(args, 1);
+    strict_args(&args[2..], &["--anchor", "--node"]);
     let anchor = resolve_anchor(&parse_anchor_args(&args[2..]));
     verify_dir(dir, &anchor);
 }
@@ -567,6 +655,7 @@ fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
     // nothing to cross against; the digest still prints.
     let release_path = dir.join(RELEASE_MANIFEST);
     let manifest_path = dir.join(MANIFEST_FILE);
+    let mut cross_checked = false;
     if release_path.is_file() {
         let release: serde_json::Value = serde_json::from_str(
             &fs::read_to_string(&release_path)
@@ -574,7 +663,7 @@ fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
         )
         .unwrap_or_else(|e| die(&format!("parse release manifest: {e}")));
         match release.get("sha256sums_sha256").and_then(|v| v.as_str()) {
-            Some(pinned) if pinned == sums_ok => {}
+            Some(pinned) if pinned == sums_ok => cross_checked = true,
             Some(pinned) => {
                 eprintln!(
                     "SUMS-DIGEST MISMATCH vs release-manifest: sums {sums_ok}, release pins {pinned}"
@@ -592,7 +681,7 @@ fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
         )
         .unwrap_or_else(|e| die(&format!("parse manifest: {e}")));
         match manifest.get("sha256sums_sha256").and_then(|v| v.as_str()) {
-            Some(pinned) if pinned == sums_ok => {}
+            Some(pinned) if pinned == sums_ok => cross_checked = true,
             Some(pinned) => {
                 eprintln!("SUMS-DIGEST MISMATCH vs manifest: sums {sums_ok}, manifest pins {pinned}");
                 bad += 1;
@@ -620,9 +709,12 @@ fn verify_dir(dir: PathBuf, anchor: &AnchorState) {
             "UNANCHORED — self-consistent only; {reason}; no chain anchor was checked"
         ),
     };
-    println!(
-        "verify OK ({disposition}): {ok} files match; SHA256SUMS digest {sums_ok} matches release"
-    );
+    let cross = if cross_checked {
+        " matches the pinned release metadata"
+    } else {
+        ""
+    };
+    println!("verify OK ({disposition}): {ok} files match; SHA256SUMS digest {sums_ok}{cross}");
 }
 
 fn cmd_anchor(dir: PathBuf) {
@@ -742,6 +834,13 @@ fn cmd_dist(src: PathBuf, out: PathBuf) {
             .unwrap_or_else(|| die(&format!("VIDI_MODELS_CHUNK must be a positive integer, got {v:?}"))),
         Err(_) => DIST_CHUNK,
     };
+    // fetch refuses a chunk larger than MAX_CHUNK_BYTES; producing one here
+    // would ship a distribution nobody can consume.
+    if chunk_size > MAX_CHUNK_BYTES {
+        die(&format!(
+            "VIDI_MODELS_CHUNK {chunk_size} exceeds the {MAX_CHUNK_BYTES}-byte chunk cap — fetch would refuse the table"
+        ));
+    }
     let mut entries = Vec::new();
     for rel in &files {
         let dst_rel = out.join(rel);
@@ -923,6 +1022,7 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
         .get(1)
         .map(String::as_str)
         .unwrap_or_else(|| die("missing <spec> (dir:<path> or http://host[:port]/base/)"));
+    strict_args(&args[3..], &["--chunk", "--anchor", "--node"]);
     let mut chunk_override: Option<u64> = None;
     let mut ai = 3;
     while ai < args.len() {
@@ -989,6 +1089,20 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
     // canonical root — metadata paths may not leave it lexically or via a
     // pre-planted symlink.
     let out_c = fs::canonicalize(&out).unwrap_or_else(|e| die(&format!("out dir: {e}")));
+    // Same disjoint-tree rule as dist: fetching a dir source into itself (or
+    // a nesting pair) renames every file over its own source. Refuse before
+    // any write.
+    if let Src::Dir(d) = &src {
+        if let Ok(src_c) = fs::canonicalize(d) {
+            if src_c == out_c || out_c.starts_with(&src_c) || src_c.starts_with(&out_c) {
+                die(&format!(
+                    "src and out must be disjoint trees (src {}, out {})",
+                    src_c.display(),
+                    out_c.display()
+                ));
+            }
+        }
+    }
     let chunks_raw = match &src {
         Src::Dir(d) => {
             fs::read(d.join(CHUNKS_FILE)).unwrap_or_else(|e| die(&format!("chunks.json: {e}")))
@@ -1400,6 +1514,13 @@ fn cmd_eval(args: &[String]) {
                         shape
                     ));
                 }
+            } else if shape[0] as u64 != count {
+                // a 1-D gains vector must match its count too; the 2-D face
+                // always checked this, the 1-D face left it to the engine
+                die(&format!(
+                    "{name}: 1-D shape {:?} does not match count {count}",
+                    shape
+                ));
             }
             let mut raw = vec![0u8; nbytes];
             f.seek(SeekFrom::Start(off)).unwrap_or_else(|e| die(&format!("seek: {e}")));
