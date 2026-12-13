@@ -240,9 +240,9 @@ Read this before writing automation on top:
 `cargo build --release` in a checkout of this repo. The eval runner depends on
 two crates from the sibling [vidi-kernels](https://github.com/vidichain/vidi-kernels)
 repository — `vidi-kernels-ref` (CPU reference engine) and `pow2-pcg64`
-(seed→prompt derivation) — resolved as local path dependencies in this source
-tree; a standalone published build resolves them from the published sibling
-crates (the release runbook owns that switch).
+(seed→prompt derivation) — resolved as local path dependencies (valid within
+this monorepo, or standalone with the sibling checkout beside this repository;
+the ci fetches the sibling pinned at its released tag).
 
 `cargo test -p vidi-models` runs the unit pins plus the integration families:
 pack determinism, path-set equality, duplicate-line refusal, anchor dispositions,
