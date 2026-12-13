@@ -262,9 +262,7 @@ Lee esto antes de escribir automatización encima:
 depende de dos crates del repositorio hermano
 [vidi-kernels](https://github.com/vidichain/vidi-kernels) — `vidi-kernels-ref`
 (motor de referencia en CPU) y `pow2-pcg64` (derivación seed→prompt) — resueltos
-como dependencias de ruta locales en este árbol fuente; una compilación publicada
-autónoma los resuelve desde los crates hermanos publicados (el runbook de release
-se encarga de ese cambio).
+como dependencias de ruta locales en este árbol fuente; una compilación autónoma los resuelve igual cuando el checkout del hermano está junto a este repositorio (el ci lo obtiene fijado a su etiqueta de versión).
 
 `cargo test -p vidi-models` ejecuta los pins unitarios más las familias de
 integración: determinismo de pack, igualdad de conjuntos de rutas, rechazo de

@@ -262,9 +262,7 @@ Lesen Sie dies, bevor Sie Automatisierung darauf aufbauen:
 von zwei Crates aus dem Schwester-Repository
 [vidi-kernels](https://github.com/vidichain/vidi-kernels) ab — `vidi-kernels-ref`
 (CPU-Referenz-Engine) und `pow2-pcg64` (Seed→Prompt-Ableitung) —, die in diesem
-Quellbaum als lokale Pfadabhängigkeiten aufgelöst werden; ein eigenständiger
-veröffentlichter Build löst sie aus den veröffentlichten Schwester-Crates auf
-(das Release-Runbook besitzt diesen Schalter).
+Quellbaum als lokale Pfadabhängigkeiten aufgelöst werden; ein eigenständiger Build löst sie genauso auf, wenn der Schwester-Checkout neben diesem Repository liegt (die ci klont ihn beim freigegebenen Release-Tag).
 
 `cargo test -p vidi-models` führt die Unit-Pins plus die Integration-Familien
 aus: Pack-Determinismus, Pfadmengen-Gleichheit, Ablehnung doppelter Zeilen,

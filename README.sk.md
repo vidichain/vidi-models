@@ -253,9 +253,7 @@ Prečítajte si to pred písaním automatizácie navrchu:
 dvoch crate-ov zo susedného úložiska
 [vidi-kernels](https://github.com/vidichain/vidi-kernels) — `vidi-kernels-ref`
 (CPU referenčný engine) a `pow2-pcg64` (odvodenie seed→prompt) — rozlíšených ako
-lokálne path závislosti v tomto zdrojovom strome; samostatné publikované
-zostavenie ich rozlíši z publikovaných susedných crate-ov (prepínač vlastní
-release runbook).
+lokálne path závislosti v tomto zdrojovom strome; samostatné zostavenie ich rozlíši rovnako, keď checkout susedného úložiska leží vedľa tohto úložiska (ci si ho stiahne pripnuté na jeho vydanú značku).
 
 `cargo test -p vidi-models` spúšťa unit pin-y plus integračné rodiny:
 determinizmus packu, rovnosť množiny ciest, odmietnutie duplicitných riadkov,

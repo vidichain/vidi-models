@@ -258,9 +258,7 @@ Leggi questo prima di scrivere automazione sopra:
 dipende da due crate del repository gemello
 [vidi-kernels](https://github.com/vidichain/vidi-kernels) — `vidi-kernels-ref`
 (motore di riferimento su CPU) e `pow2-pcg64` (derivazione seed→prompt) — risolti
-come dipendenze di percorso locali in questo albero sorgente; una build pubblicata
-autonoma li risolve dai crate gemelli pubblicati (il runbook di release possiede
-quel passaggio).
+come dipendenze di percorso locali in questo albero sorgente; una build autonoma li risolve allo stesso modo quando il checkout del repository gemello è accanto a questo repository (il ci lo recupera bloccato sul suo tag di rilascio).
 
 `cargo test -p vidi-models` esegue i pin unitari più le famiglie di integrazione:
 determinismo del pack, uguaglianza degli insiemi di percorsi, rifiuto delle righe

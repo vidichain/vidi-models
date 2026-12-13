@@ -239,8 +239,7 @@ Bu deponun bir checkout'unda `cargo build --release`. Eval çalıştırıcısı,
 [vidi-kernels](https://github.com/vidichain/vidi-kernels) deposundan iki crate'e bağımlıdır
 — `vidi-kernels-ref` (CPU referans motoru) ve `pow2-pcg64`
 (tohum→prompt türetimi) — bu kaynak ağacında yerel yol bağımlılıkları olarak çözülür;
-bağımsız yayımlanmış bir derleme bunları yayımlanmış kardeş crate'lerden çözer
-(sürüm runbook'u bu anahtara sahiptir).
+bağımsız bir derleme, kardeş deponun checkout'u bu deponun yanında olduğunda aynı şekilde çözer (ci onu sürüm tag'ine sabitlenmiş olarak çeker).
 
 `cargo test -p vidi-models` birim pinlerini artı entegrasyon ailelerini çalıştırır:
 pack determinizmi, yol kümesi eşitliği, yinelenen satır reddi, çapa durumları,

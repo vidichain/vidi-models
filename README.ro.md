@@ -258,9 +258,7 @@ Citiți aceasta înainte de a scrie automatizări deasupra:
 depinde de două crate-uri din depozitul frate
 [vidi-kernels](https://github.com/vidichain/vidi-kernels) — `vidi-kernels-ref`
 (motor de referință CPU) și `pow2-pcg64` (derivarea seed→prompt) — rezolvate ca
-dependențe locale de tip path în acest arbore sursă; un build publicat autonom le
-rezolvă din crate-urile frate publicate (comutarea este în sarcina release-runbook-
-ului).
+dependențe locale de tip path în acest arbore sursă; un build autonom le rezolvă la fel când checkout-ul depozitului frate se află lângă acest depozit (ci-ul îl aduce fixat pe tag-ul său de versiune).
 
 `cargo test -p vidi-models` rulează pin-urile unitare plus familiile de
 integrare: determinismul pack, egalitatea mulțimii de path-uri, refuzul liniilor

@@ -260,9 +260,7 @@ Leia isto antes de escrever automação em cima:
 de dois crates do repositório irmão
 [vidi-kernels](https://github.com/vidichain/vidi-kernels) — `vidi-kernels-ref`
 (motor de referência em CPU) e `pow2-pcg64` (derivação seed→prompt) — resolvidos
-como dependências de caminho locais nesta árvore de código; um build publicado
-autônomo os resolve a partir dos crates irmãos publicados (o runbook de release é
-dono dessa troca).
+como dependências de caminho locais nesta árvore de código; um build autônomo os resolve da mesma forma quando o checkout do irmão está ao lado deste repositório (o ci o obtém fixado na sua tag de versão).
 
 `cargo test -p vidi-models` executa os pins unitários mais as famílias de
 integração: determinismo de pack, igualdade de conjuntos de caminhos, recusa de

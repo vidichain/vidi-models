@@ -249,9 +249,7 @@ Läs detta innan du bygger automation ovanpå:
 på två crates från det närliggande
 [vidi-kernels](https://github.com/vidichain/vidi-kernels)-arkivet —
 `vidi-kernels-ref` (CPU-referensmotor) och `pow2-pcg64` (seed→prompt-derivering)
-— lösta som lokala path-beroenden i det här källträdet; ett fristående publicerat
-bygge löser dem från de publicerade systercratesen (växlingen ägs av
-release-runbooken).
+— lösta som lokala path-beroenden i det här källträdet; ett fristående bygge löser dem på samma sätt när närliggande arkivets checkout ligger bredvid detta arkiv (ci hämtar arkivet pinnat på dess release-tagg).
 
 `cargo test -p vidi-models` kör unit-pinnarna plus integrationsfamiljerna:
 pack-determinism, path-mängdlikhet, avvisande av dubblerade rader,

@@ -259,8 +259,7 @@ crate'ów z siostrzanego repozytorium
 [vidi-kernels](https://github.com/vidichain/vidi-kernels) — `vidi-kernels-ref`
 (silnik referencyjny CPU) i `pow2-pcg64` (wyprowadzanie seed→prompt) —
 rozwiązywanych jako lokalne zależności ścieżkowe w tym drzewie źródeł;
-samodzielna opublikowana kompilacja rozwiązuje je z opublikowanych siostrzanych
-crate'ów (przełącznik ten należy do runbooka wydania).
+samodzielna kompilacja rozwiązuje je tak samo, gdy checkout repozytorium siostrzanego znajduje się obok tego repozytorium (ci pobiera je przypięte do taga wydania).
 
 `cargo test -p vidi-models` uruchamia piny jednostkowe oraz rodziny integracyjne:
 determinizm pack, równość zbioru ścieżek, odrzucanie zduplikowanych linii,

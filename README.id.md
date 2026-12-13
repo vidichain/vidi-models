@@ -249,8 +249,7 @@ bergantung pada dua crate dari repositori saudara
 [vidi-kernels](https://github.com/vidichain/vidi-kernels) —
 `vidi-kernels-ref` (mesin referensi CPU) dan `pow2-pcg64` (derivasi
 seed→prompt) — yang diselesaikan sebagai dependensi path lokal di
-pohon sumber ini; build terbitan mandiri menyelesaikannya dari crate
-saudara yang diterbitkan (runbook rilis memiliki sakelar itu).
+pohon sumber ini; build mandiri menyelesaikannya dengan cara yang sama saat checkout repositori saudara berada di samping repositori ini (ci mengambilnya dipin pada tag rilisnya).
 
 `cargo test -p vidi-models` menjalankan pin unit plus keluarga
 integrasi: determinisme pack, kesetaraan kumpulan path, penolakan

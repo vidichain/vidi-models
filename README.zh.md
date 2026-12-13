@@ -210,8 +210,7 @@ vidi-models fetch http://example.org/dist/ ./restored --anchor <64-hex>
 在本仓库的检出中运行 `cargo build --release`。eval 运行器依赖兄弟仓库  
 [vidi-kernels](https://github.com/vidichain/vidi-kernels)  
 中的两个 crate——`vidi-kernels-ref`（CPU 参考引擎）与 `pow2-pcg64`（种  
-子→提示派生）——在此源码树中作为本地路径依赖解析；独立的已发布构建则从已发布的兄弟 crate 解析它们（发布  
-runbook 负责该切换）。
+子→提示派生）——在此源码树中作为本地路径依赖解析；独立使用时把兄弟仓 vidi-kernels 的检出放在本仓库旁边即以同样方式解析（ci 以兄弟仓发布的 tag 钉住拉取）。
 
 `cargo test -p vidi-models` 运行单元钉以及集成家族：pack 确定性、路径集合相等、  
 重复行拒绝、锚处置、二进制模式 sums、敌意分块表、符号链接预植、HTTP 敌意响应，以及 eval  

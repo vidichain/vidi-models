@@ -253,9 +253,7 @@ Pročitajte ovo prije nego što na tome izgradite automatizaciju:
 cratea iz sestrinskog repozitorija
 [vidi-kernels](https://github.com/vidichain/vidi-kernels) — `vidi-kernels-ref`
 (CPU referentni motor) i `pow2-pcg64` (izvođenje seed→prompt) — razriješenih kao
-lokalne path ovisnosti u ovom izvornom stablu; samostalna objavljena gradnja
-razrješava ih iz objavljenih sestrinskih crateova (release runbook posjeduje taj
-prekidač).
+lokalne path ovisnosti u ovom izvornom stablu; samostalna gradnja ih razrješava na isti način kad je checkout sestrinskog repozitorija uz ovaj repozitorij (ci ga dohvaća prikovanog na izdanu oznaku).
 
 `cargo test -p vidi-models` pokreće unit pinove plus integracijske obitelji:
 determinizam packa, jednakost skupa putanja, odbijanje dupliciranih redaka, anchor

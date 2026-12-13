@@ -261,9 +261,7 @@ Lees dit voordat u automatisering erop bouwt:
 afhankelijk van twee crates uit de zusterrepository
 [vidi-kernels](https://github.com/vidichain/vidi-kernels) — `vidi-kernels-ref`
 (CPU-referentie-engine) en `pow2-pcg64` (seed→prompt-afleiding) — die in deze
-bronboom als lokale pad-afhankelijkheden worden opgelost; een zelfstandige
-gepubliceerde build lost ze op uit de gepubliceerde zustercrates (het
-release-runbook bezit die schakelaar).
+bronboom als lokale pad-afhankelijkheden worden opgelost; een zelfstandige build lost ze op dezelfde manier zodra de checkout van de zusterrepository naast deze repository staat (de ci haalt die op, gepind op de release-tag).
 
 `cargo test -p vidi-models` voert de unit-pins plus de integratiefamilies uit:
 pack-determinisme, padverzameling-gelijkheid, weigering van dubbele regels,
