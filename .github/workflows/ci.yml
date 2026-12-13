@@ -1,0 +1,29 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The eval runner resolves vidi-kernels-ref and pow2-pcg64 through the
+# ../vidi-kernels sibling checkout, so the ci fetches that repository beside
+# its own checkout before cargo loads the workspace. The clone is pinned to
+# the kernels' released revision (tag v0.1.0) and moves only when that
+# sibling ships a new release — the same contract the sdk and mine gates
+# already honor. Every face here is CPU-only; the GPU miner and the CUDA
+# kernels stay out of this repository.
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: checkout the sibling repository the manifest references
+        run: git clone --depth 1 --branch v0.1.0 https://github.com/vidichain/vidi-kernels ../vidi-kernels
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test (pack determinism, path gates, hostile pins, fetch/eval faces)
+        run: cargo test
+      - name: clippy
+        run: cargo clippy
