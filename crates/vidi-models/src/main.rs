@@ -87,7 +87,7 @@ fn main() {
         Some("fetch") => cmd_fetch(&args, dir_of(&args, 2)),
         _ => {
             eprintln!(
-                "usage: vidi-models <pack|verify|anchor> <dir>\n\
+                "usage: vidi-models <pack|verify|anchor|eval|dist|fetch>\n\
                  pack   write SHA256SUMS + manifest.json into <dir>\n\
                  verify <dir> [--anchor <64hex>] [--node <host:port>]\n\
                         recompute and compare all hashes; the SHA256SUMS digest is\n\
@@ -1172,7 +1172,7 @@ fn cmd_fetch(args: &[String], out: PathBuf) {
                     "{rel}: chunk len {len} exceeds the {MAX_CHUNK_BYTES}-byte cap"
                 ));
             }
-            if off.checked_add(len).map_or(true, |e| e > bytes) {
+            if off.checked_add(len).is_none_or(|e| e > bytes) {
                 die(&format!(
                     "{rel}: chunk {off}+{len} exceeds the declared file ({bytes} bytes)"
                 ));
@@ -1472,10 +1472,7 @@ fn cmd_eval(args: &[String]) {
                     "{name}: tensor byte size {nbytes} exceeds the {MAX_TENSOR_BYTES}-byte cap (count {count})"
                 ));
             }
-            if off
-                .checked_add(nbytes)
-                .map_or(true, |end| end > wlen)
-            {
+            if off.checked_add(nbytes).is_none_or(|end| end > wlen) {
                 die(&format!(
                     "{name}: tensor window {off}+{nbytes} exceeds the weights file ({wlen} bytes)"
                 ));
@@ -1622,7 +1619,7 @@ fn cmd_eval(args: &[String]) {
     {
         die("eval config: every dim must be non-zero (manifest config missing or degenerate)");
     }
-    if dims.hd % 2 != 0 {
+    if !dims.hd.is_multiple_of(2) {
         die(&format!(
             "eval config: hd must be even (rope half), got {}",
             dims.hd
