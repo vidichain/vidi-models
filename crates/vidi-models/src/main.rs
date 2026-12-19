@@ -1704,7 +1704,7 @@ fn cmd_eval(args: &[String]) {
     // dataset order. N guards against truncation ambiguity.
     let result = {
         let mut h = Sha256::new();
-        h.update(b"vidi/test/v0/eval/v1|");
+        h.update(b"vidi/mainnet/v0/eval/v1|");
         h.update((per.len() as u64).to_le_bytes());
         for (seed, ld) in &per {
             h.update(seed);
